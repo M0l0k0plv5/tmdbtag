@@ -47,13 +47,15 @@ environment instead.
 
 ## Usage
 
-There are three modes, and `-n` (dry run) works with all of them:
+`-n` (dry run) works with every mode:
 
 ```bash
 tmdbtag -n ~/Movies          # dry run — always start here
 tmdbtag ~/Movies             # tag
 tmdbtag check ~/Movies       # check what is already tagged
 tmdbtag undo                 # undo the last run
+tmdbtag --id 387 FILE        # tag a file with an id you already know
+tmdbtag jellyfin             # let Jellyfin rescan after each run (optional)
 ```
 
 Tagging takes confident matches — title *and* year line up, runner-up clearly worse —
@@ -79,6 +81,34 @@ about exactly those. A network hiccup skips one file instead of killing the run.
 To **re-identify** a single file, pass it directly — even if it already carries a tag.
 The picker comes up and the old tag is replaced rather than appended to. Passing a
 subtitle or `.nfo` by mistake switches to the video it belongs to.
+
+### Scripts and assistants: `--json` and `--id`
+
+For anything that is not a person at a terminal, split the decision from the renaming:
+
+```bash
+tmdbtag -n --json ~/Movies > plan.json     # what would happen, nothing changes
+tmdbtag ~/Movies                           # tag the confident ones (no terminal: never asks)
+tmdbtag --id 9002 ~/Movies/Night.Harbor.German.1080p.BluRay.x264-GRP.mkv   # settle an open case
+```
+
+`--json` never asks. stdout carries only the report, progress goes to stderr. Each file
+gets one entry with what was detected and what was decided:
+
+```json
+{"file": "/…/Night.Harbor.German.1080p.BluRay.x264-GRP.mkv",
+ "detected": {"title": "Night Harbor", "year": null},
+ "status": "uncertain", "file_runtime": 88,
+ "candidates": [{"id": 9001, "title": "Night Harbor", "year": 1994, "score": 0.86, "runtime": 101, …},
+                {"id": 9002, "title": "Night Harbor", "year": 2011, "score": 0.86, "runtime": 88, …}]}
+```
+
+`status` is `match` (with `via`: `title`, `runtime` or `id`, and `renamed_to` unless it is a
+dry run), `uncertain` (with `candidates`), `series`, `episode`, `none` or `error`.
+
+`--id N` takes only files, never folders, and checks that the id exists. If the file's
+runtime is grossly off from the film's, it says so (and the JSON gets `runtime_mismatch`).
+Parts (`CD1`, `CD2`) can be given together and get the same id.
 
 ### Release folders with obfuscated files
 
@@ -124,6 +154,27 @@ next scan with *Replace metadata*. The move is logged and `tmdbtag undo` reverse
 that a plain Jellyfin scan **rewrites the NFO from its own database**, reintroducing the
 old wrong id — only *Replace metadata* refetches.
 
+## Jellyfin picks it up by itself
+
+Without help, a renamed film only shows up correctly after the next library scan, and a
+film whose stale NFO was set aside needs *Replace metadata*. Tell tmdbtag where your
+server is and it does both after every run:
+
+```bash
+tmdbtag jellyfin             # asks for the address and an API key, tests the connection
+tmdbtag jellyfin off         # forget them again
+```
+
+The API key comes from the Jellyfin dashboard (*API Keys* → +). It is stored next to the
+TMDB key (chmod 600); `JELLYFIN_URL` and `JELLYFIN_API_KEY` in the environment work too.
+
+- After tagging or `undo`: a library scan. Renamed files become new items, which Jellyfin
+  matches by the id in the name.
+- After `check` set NFOs aside: *Replace metadata* (and images) for exactly those films,
+  found by file name, so it works even when the share is mounted under a different path
+  on this machine than on the server.
+- Nothing is sent in a dry run. An unreachable server is a warning, never a failed run.
+
 ## Language
 
 The interface is English. Set `TMDBTAG_LANG=de` for German output.
@@ -135,7 +186,9 @@ The interface is English. Set `TMDBTAG_LANG=de` for German output.
   whole last run, even one cut short by Ctrl-C.
 - `sample` files and videos under 50 MB are ignored when scanning.
 - Files that already carry a tag are skipped when scanning a folder.
-- Subtitles, NFOs and posters sharing the file's name are renamed along.
+- Subtitles, NFOs and posters sharing the file's name are renamed along. An NFO naming a
+  different film is set aside to `.nfo.bak` while tagging, since Jellyfin would read it
+  before the name (logged, `undo` brings it back).
 - A movie split across two files (`…CD1.mkv`, `…CD2.mkv`) is renamed to Jellyfin's
   `… [tmdbid-N] - part1` form, so both halves stay one film.
 - Nothing is re-encoded or remuxed. Only names are touched.
@@ -153,7 +206,7 @@ The interface is English. Set `TMDBTAG_LANG=de` for German output.
 python3 -m unittest discover -s tests -v
 ```
 
-108 tests, no network access (the TMDB client is stubbed), no dependencies.
+144 tests, no network access (the TMDB and Jellyfin clients are stubbed), no dependencies.
 
 ## Licence
 

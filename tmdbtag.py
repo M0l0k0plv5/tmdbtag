@@ -13,7 +13,10 @@ the right movie by id — the original release name is preserved.
     tmdbtag PATH...          tag movies (confident matches automatically)
     tmdbtag check PATH...    check existing tags
     tmdbtag undo             undo the last run
+    tmdbtag --id N FILE...   tag files with a known TMDB id
+    tmdbtag jellyfin         let Jellyfin rescan after each run
     -n                       dry run, for all of the above
+    --json                   machine-readable report, never asks
 
 Standard library only, no dependencies. TMDBTAG_LANG=de for German output.
 """
@@ -49,7 +52,9 @@ MIN_SIZE = 50 * 1024 ** 2   # ignore smaller videos when scanning a folder (samp
 
 # Id of the run in the rename log, so `undo` takes back exactly that run.
 # main() sets it anew on every call.
+VERSION = "2.2.0"
 RUN_ID = ""
+JSON_OUT = False            # --json: the report goes to stdout, everything else to stderr
 
 VIDEO_EXT = {
     ".mkv", ".mp4", ".avi", ".m4v", ".mov", ".ts", ".m2ts", ".mts",
@@ -247,6 +252,56 @@ _DE = {
         "   TMDB nicht erreichbar: {e} → übersprungen",
     "Five consecutive errors — aborting. Everything tagged so far is kept; another run continues from there.":
         "Fünf Fehler in Folge — Abbruch. Bereits Getaggtes bleibt erhalten, ein erneuter Lauf macht dort weiter.",
+    "API key rejected ({code})":
+        "API-Key abgelehnt ({code})",
+    "no Jellyfin answer at {url}":
+        "keine Jellyfin-Antwort unter {url}",
+    "Jellyfin: {e} — start the library scan by hand":
+        "Jellyfin: {e} — Bibliothek bitte von Hand scannen",
+    "Jellyfin: library scan started, the renamed films are matched afresh by their id":
+        "Jellyfin: Bibliotheks-Scan gestartet, die umbenannten Filme werden neu über ihre ID erkannt",
+    "Jellyfin: {e} — use 'Replace metadata' by hand":
+        "Jellyfin: {e} — bitte von Hand 'Metadaten ersetzen'",
+    "Jellyfin: metadata of {n} film(s) is being replaced":
+        "Jellyfin: Metadaten von {n} Film(en) werden ersetzt",
+    "Jellyfin does not know {n} of them yet: run a library scan":
+        "{n} davon kennt Jellyfin noch nicht: Bibliothek scannen",
+    "Jellyfin settings removed.":
+        "Jellyfin-Einstellungen entfernt.",
+    "usage: tmdbtag jellyfin [off]":
+        "Aufruf: tmdbtag jellyfin [off]",
+    "Run it in a terminal, or set JELLYFIN_URL and JELLYFIN_API_KEY.":
+        "Im Terminal starten oder JELLYFIN_URL und JELLYFIN_API_KEY setzen.",
+    "After each run Jellyfin is told to rescan, so the new names take effect.\nAPI key: Jellyfin dashboard → API Keys → +":
+        "Nach jedem Lauf scannt Jellyfin neu, damit die neuen Namen wirken.\nAPI-Key: Jellyfin-Dashboard → API-Schlüssel → +",
+    "Jellyfin address (e.g. http://192.168.1.10:8096): ":
+        "Jellyfin-Adresse (z. B. http://192.168.1.10:8096): ",
+    "Jellyfin API key (not echoed): ":
+        "Jellyfin-API-Key (wird nicht angezeigt): ",
+    "Nothing stored.":
+        "Nichts gespeichert.",
+    "Jellyfin: {e} — nothing stored.":
+        "Jellyfin: {e} — nichts gespeichert.",
+    "connected to {name}, stored in {path}":
+        "verbunden mit {name}, gespeichert in {path}",
+    "NFO named #{nfo_id}, which would override the tag":
+        "NFO nannte #{nfo_id} und würde den Tag übergehen",
+    "--id needs a TMDB id (a number)":
+        "--id braucht eine TMDB-ID (eine Zahl)",
+    "--id only goes with tagging, not with {mode}":
+        "--id geht nur beim Taggen, nicht mit {mode}",
+    "--json only goes with tagging":
+        "--json geht nur beim Taggen",
+    "--id needs at least one file.":
+        "--id braucht mindestens eine Datei.",
+    "--id takes files, not folders: {p}":
+        "--id nimmt Dateien, keine Ordner: {p}",
+    "TMDB unreachable: {e}":
+        "TMDB nicht erreichbar: {e}",
+    "already carries this tag":
+        "trägt diesen Tag schon",
+    "runtime {mins} min vs TMDB {rt} min — is it the right film?":
+        "Laufzeit {mins} min statt TMDB {rt} min — ist es der richtige Film?",
 }
 
 LANG = "de" if os.environ.get("TMDBTAG_LANG", "").lower().startswith("de") else "en"
@@ -269,14 +324,24 @@ def _c(code):
 bold, dim, green, yellow, red, cyan = (_c(x) for x in ("1", "2", "32", "33", "31", "36"))
 
 
+def _out():
+    # In --json mode stdout carries only the report, so that it parses.
+    return sys.stderr if JSON_OUT else sys.stdout
+
+
 def info(msg):
     # flush: when redirected to a file/pipe, Python buffers in blocks and the
     # run looks idle for minutes.
-    print(msg, flush=True)
+    print(msg, file=_out(), flush=True)
 
 
 def warn(msg):
-    print(yellow("! ") + msg, flush=True)
+    print(yellow("! ") + msg, file=_out(), flush=True)
+
+
+def interactive() -> bool:
+    """May the user be asked? Never without a terminal, never in --json mode."""
+    return sys.stdin.isatty() and not JSON_OUT
 
 
 def err(msg):
@@ -311,7 +376,7 @@ class Tmdb:
         if url in self._cache:
             return self._cache[url]
 
-        headers = {"Accept": "application/json", "User-Agent": "tmdbtag/1.0"}
+        headers = {"Accept": "application/json", "User-Agent": f"tmdbtag/{VERSION}"}
         if self.bearer:
             headers["Authorization"] = f"Bearer {self.key}"
 
@@ -738,13 +803,24 @@ def ask_user(ranked: list[dict], tmdb: Tmdb) -> dict | None:
             return ranked[int(ans) - 1]
 
 
+def candidate(r: dict, title: str, year: int | None) -> dict:
+    """A search result as the --json report lists it."""
+    ov = (r.get("overview") or "").replace("\n", " ")
+    return {"id": r["id"], "title": r.get("title"), "original_title": r.get("original_title"),
+            "year": year_of(r), "score": round(score(r, title, year), 2),
+            "overview": (ov[:200] + "…") if len(ov) > 200 else ov}
+
+
 def choose(cands: list[dict], title: str, year: int | None,
-           mode: str, tmdb: Tmdb, video: Path | None = None) -> dict | None:
+           mode: str, tmdb: Tmdb, video: Path | None = None,
+           report: dict | None = None) -> dict | None:
     """mode: auto (confident matches without asking) | ask (always ask)
 
     Without a terminal it never asks: uncertain files simply stay untagged
-    and come up again on the next run.
+    and come up again on the next run. `report` (--json) is filled with what
+    was decided and why.
     """
+    report = {} if report is None else report
     ranked = sorted(cands, key=lambda r: score(r, title, year), reverse=True)
 
     if ranked:
@@ -763,11 +839,13 @@ def choose(cands: list[dict], title: str, year: int | None,
                 info("   " + green(_("runtime {mins} min → ").format(mins=mins))
                      + fmt_result(cand).split("\n")[0])
                 if mode == "auto":
+                    report.update(status="match", via="runtime", runtime=mins)
                     return cand
                 ranked = [cand] + [r for r in ranked if r["id"] != cand["id"]]
 
         if mode == "auto" and confident:
             info("   " + green("auto → ") + fmt_result(top).split("\n")[0])
+            report.update(status="match", via="title")
             return top
 
     def tv_hint() -> dict | None:
@@ -792,14 +870,22 @@ def choose(cands: list[dict], title: str, year: int | None,
             info("   " + yellow(_("no film, but TV series #{id} \"{name}\" — "
                                   "belongs in the shows library")
                                 .format(id=sh["id"], name=sh.get("name"))))
+            report.update(status="series", series={
+                "id": sh["id"], "name": sh.get("name"),
+                "year": int((sh.get("first_air_date") or "0")[:4]) or None})
             return None
 
-    if not sys.stdin.isatty():
+    if not interactive():
         if ranked:
             info("   " + yellow(_("uncertain → skipped: "))
                  + dim(fmt_result(ranked[0]).split("\n")[0]))
+            report.update(status="uncertain",
+                          candidates=[candidate(r, title, year) for r in ranked[:6]])
+            if JSON_OUT and video is not None:
+                _add_runtimes(tmdb, report["candidates"][:4], video, report)
         else:
             info("   " + yellow(_("no TMDB match")))
+            report.update(status="none")
         return None
 
     if not ranked:
@@ -809,7 +895,22 @@ def choose(cands: list[dict], title: str, year: int | None,
         for i, r in enumerate(ranked[:6], 1):
             info(f"   {cyan(str(i))}) {fmt_result(r)}")
 
-    return ask_user(ranked, tmdb)
+    picked = ask_user(ranked, tmdb)
+    if picked:
+        report.update(status="match", via="picked")
+    else:
+        report.update(status="skipped")
+    return picked
+
+
+def _add_runtimes(tmdb: Tmdb, cands: list[dict], video: Path, report: dict) -> None:
+    """The file's runtime and the candidates', for whoever decides from the report."""
+    report["file_runtime"] = media_duration(video)
+    for c in cands:
+        try:
+            c["runtime"] = (tmdb.details(c["id"]) or {}).get("runtime") or None
+        except TmdbUnavailable:
+            pass
 
 
 # --------------------------------------------------------------------------- #
@@ -1063,6 +1164,149 @@ def log_rename(entries: list[tuple[str, str]]):
 
 
 # --------------------------------------------------------------------------- #
+# Jellyfin
+# --------------------------------------------------------------------------- #
+
+class JellyfinError(Exception):
+    """Jellyfin unreachable or refusing — never a reason to fail the run."""
+
+
+class Jellyfin:
+    """Just enough of the Jellyfin API to make it pick up the new names.
+
+    Renamed films get a new path and so become new items: a library scan
+    matches them afresh by the id in the name. A film whose name stays the
+    same (check set its NFO aside) needs its metadata replaced instead.
+    """
+
+    def __init__(self, url: str, key: str, timeout: int = TIMEOUT):
+        self.url = url.strip().rstrip("/")
+        self.key = key.strip()
+        self.timeout = timeout
+
+    def _call(self, method: str, path: str, **params) -> dict:
+        query = f"?{urllib.parse.urlencode(params)}" if params else ""
+        req = urllib.request.Request(
+            f"{self.url}{path}{query}", method=method, data=b"" if method == "POST" else None,
+            headers={"Accept": "application/json",
+                     "Authorization": f'MediaBrowser Client="tmdbtag", Device="tmdbtag", '
+                                      f'DeviceId="tmdbtag", Version="{VERSION}", Token="{self.key}"'})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                body = r.read()
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                raise JellyfinError(_("API key rejected ({code})").format(code=e.code)) from e
+            raise JellyfinError(f"HTTP {e.code}") from e
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+            raise JellyfinError(str(getattr(e, "reason", e))) from e
+        try:
+            return json.loads(body) if body else {}
+        except ValueError as e:
+            raise JellyfinError(_("no Jellyfin answer at {url}").format(url=self.url)) from e
+
+    def server(self) -> str:
+        i = self._call("GET", "/System/Info")
+        return f'{i.get("ServerName", "?")} (Jellyfin {i.get("Version", "?")})'
+
+    def scan(self) -> None:
+        self._call("POST", "/Library/Refresh")
+
+    def movies(self) -> dict[str, str]:
+        """File name → item id, for every film in the libraries.
+
+        By name, not path: tmdbtag often runs on another machine than the
+        server, where the same share is mounted somewhere else.
+        """
+        items = self._call("GET", "/Items", Recursive="true", IncludeItemTypes="Movie",
+                           Fields="Path").get("Items") or []
+        return {nfc(Path(i["Path"].replace("\\", "/")).name): i["Id"]
+                for i in items if i.get("Path") and i.get("Id")}
+
+    def replace_metadata(self, item_id: str) -> None:
+        self._call("POST", f"/Items/{item_id}/Refresh", MetadataRefreshMode="FullRefresh",
+                   ImageRefreshMode="FullRefresh", ReplaceAllMetadata="true",
+                   ReplaceAllImages="true")
+
+
+def jellyfin() -> Jellyfin | None:
+    """The configured server, from the environment or `tmdbtag jellyfin`."""
+    cfg = load_config()
+    url = os.environ.get("JELLYFIN_URL") or cfg.get("jellyfin_url")
+    key = os.environ.get("JELLYFIN_API_KEY") or cfg.get("jellyfin_key")
+    return Jellyfin(url, key) if url and key else None
+
+
+def jellyfin_after_renames(n: int) -> str | None:
+    """Start a library scan after renames; the outcome for the report."""
+    jf = jellyfin()
+    if not jf or not n:
+        return None
+    try:
+        jf.scan()
+    except JellyfinError as e:
+        warn(_("Jellyfin: {e} — start the library scan by hand").format(e=e))
+        return f"error: {e}"
+    info(green("✓ ") + _("Jellyfin: library scan started, the renamed films are matched "
+                         "afresh by their id"))
+    return "scan"
+
+
+def jellyfin_replace(videos: list[Path]) -> str | None:
+    """Replace the metadata of films whose name stayed but whose NFO went."""
+    jf = jellyfin()
+    if not jf or not videos:
+        return None
+    try:
+        ids = jf.movies()
+        found = [ids[nfc(v.name)] for v in videos if nfc(v.name) in ids]
+        for item_id in found:
+            jf.replace_metadata(item_id)
+    except JellyfinError as e:
+        warn(_("Jellyfin: {e} — use 'Replace metadata' by hand").format(e=e))
+        return f"error: {e}"
+    info(green("✓ ") + _("Jellyfin: metadata of {n} film(s) is being replaced")
+         .format(n=len(found)))
+    if len(found) < len(videos):
+        warn(_("Jellyfin does not know {n} of them yet: run a library scan")
+             .format(n=len(videos) - len(found)))
+    return "replace"
+
+
+def setup_jellyfin(args: list[str]) -> int:
+    """`tmdbtag jellyfin` asks for server and key, `tmdbtag jellyfin off` forgets them."""
+    cfg = load_config()
+    if args == ["off"]:
+        for k in ("jellyfin_url", "jellyfin_key"):
+            cfg.pop(k, None)
+        save_config(cfg)
+        info(_("Jellyfin settings removed."))
+        return 0
+    if args:
+        raise SystemExit(_("usage: tmdbtag jellyfin [off]"))
+    if not sys.stdin.isatty():
+        raise SystemExit(_("Run it in a terminal, or set JELLYFIN_URL and JELLYFIN_API_KEY."))
+    import getpass
+    info(_("After each run Jellyfin is told to rescan, so the new names take effect.\n"
+           "API key: Jellyfin dashboard → API Keys → +"))
+    url = input(_("Jellyfin address (e.g. http://192.168.1.10:8096): ")).strip()
+    if url and "://" not in url:
+        url = "http://" + url
+    key = getpass.getpass(_("Jellyfin API key (not echoed): ")).strip()
+    if not url or not key:
+        raise SystemExit(_("Nothing stored."))
+    try:
+        name = Jellyfin(url, key).server()
+    except JellyfinError as e:
+        raise SystemExit(red(_("Jellyfin: {e} — nothing stored.").format(e=e)))
+    cfg.update(jellyfin_url=url.rstrip("/"), jellyfin_key=key)
+    save_config(cfg)
+    info(green("✓ ") + _("connected to {name}, stored in {path}")
+         .format(name=name, path=CONFIG_FILE))
+    return 0
+
+
+# --------------------------------------------------------------------------- #
 # Collecting
 # --------------------------------------------------------------------------- #
 
@@ -1148,14 +1392,27 @@ def load_key() -> str:
     env = os.environ.get("TMDB_API_KEY") or os.environ.get("TMDB_TOKEN")
     if env:
         return env
-    if CONFIG_FILE.exists():
-        try:
-            k = json.loads(CONFIG_FILE.read_text()).get("api_key")
-            if k:
-                return k
-        except (OSError, ValueError):
-            pass
-    return ask_key()
+    k = load_config().get("api_key")
+    return k if k else ask_key()
+
+
+def load_config() -> dict:
+    """config.json: the TMDB key and, if set up, the Jellyfin server."""
+    try:
+        cfg = json.loads(CONFIG_FILE.read_text())
+        return cfg if isinstance(cfg, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_config(cfg: dict) -> None:
+    """Written readable only by the owner: it holds API keys."""
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG_FILE.with_suffix(".tmp")
+    tmp.touch(mode=0o600)
+    tmp.chmod(0o600)
+    tmp.write_text(json.dumps(cfg, indent=2))
+    tmp.replace(CONFIG_FILE)
 
 
 def ask_key() -> str:
@@ -1176,9 +1433,9 @@ def ask_key() -> str:
 
 
 def save_key(key: str):
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_FILE.write_text(json.dumps({"api_key": key.strip()}, indent=2))
-    CONFIG_FILE.chmod(0o600)
+    cfg = load_config()
+    cfg["api_key"] = key.strip()
+    save_config(cfg)
     info(green("✓ ") + _("key stored in {path}").format(path=CONFIG_FILE))
 
 
@@ -1270,6 +1527,20 @@ def disable_nfo(nfo: Path, dry: bool) -> Path | None:
         return None
 
 
+def settle_nfo(before: Path, after: Path, mid: int, dry: bool) -> bool:
+    """After tagging: an NFO alongside that names another film is set aside.
+
+    Otherwise Jellyfin keeps reading the old id from it and the new tag does
+    nothing. In a dry run nothing was renamed, so the NFO is where it was.
+    """
+    nfo = nfo_tmdb_id(before if dry else after)
+    if not nfo or nfo[1] == mid:
+        return False
+    info("   " + yellow(_("NFO named #{nfo_id}, which would override the tag")
+                        .format(nfo_id=nfo[1])))
+    return disable_nfo(nfo[0], dry) is not None
+
+
 def _nfo_conflict(nfo: tuple[Path, int], mid: int, head: str, dry: bool) -> bool:
     """Report an NFO that contradicts the file name and set it aside."""
     info(head)
@@ -1347,14 +1618,16 @@ def _duplicate_ids(by_id: dict[int, list[str]]) -> list[dict]:
     return found
 
 
-def _verify_summary(total: int, suspect: list[dict], fixed: int, dry: bool) -> int:
+def _verify_summary(total: int, suspect: list[dict], fixed: int, dry: bool,
+                    in_jellyfin: str | None = None) -> int:
     info("")
     if fixed:
         info(bold(green(_("{n} NFO(s) set aside").format(n=fixed)))
              + (dim(_("  (dry run)")) if dry else ""))
         if not dry:
             info(dim(_("   Undo: tmdbtag undo")))
-        info(dim(_("   Now in Jellyfin: Library -> Scan with 'Replace metadata'")))
+        if in_jellyfin != "replace":
+            info(dim(_("   Now in Jellyfin: Library -> Scan with 'Replace metadata'")))
     if not suspect:
         if not fixed:
             info(bold(green(_("All {n} tags look plausible.").format(n=total))))
@@ -1383,7 +1656,7 @@ def verify(tmdb: Tmdb, files: list[Path], dry: bool = False) -> int:
     prefetch_details(tmdb, [mid for _f, mid in tagged], WORKERS)
     info("")
     suspect: list[dict] = []
-    fixed = 0
+    fixed: list[Path] = []
     by_id: dict[int, list[str]] = {}
     for idx, (f, mid) in enumerate(tagged, 1):
         by_id.setdefault(mid, []).append(str(f))
@@ -1393,7 +1666,8 @@ def verify(tmdb: Tmdb, files: list[Path], dry: bool = False) -> int:
         # as long as an NFO with a different id sits alongside.
         nfo = nfo_tmdb_id(f)
         if nfo and nfo[1] != mid:
-            fixed += _nfo_conflict(nfo, mid, head, dry)
+            if _nfo_conflict(nfo, mid, head, dry):
+                fixed.append(f)
             continue
 
         try:
@@ -1408,7 +1682,8 @@ def verify(tmdb: Tmdb, files: list[Path], dry: bool = False) -> int:
                     .format(idx=idx, total=len(tagged), n=len(suspect))))
 
     suspect += _duplicate_ids(by_id)
-    return _verify_summary(len(tagged), suspect, fixed, dry)
+    done_in_jellyfin = None if dry else jellyfin_replace(fixed)
+    return _verify_summary(len(tagged), suspect, len(fixed), dry, done_in_jellyfin)
 
 
 def undo_last(dry: bool) -> int:
@@ -1437,6 +1712,7 @@ def undo_last(dry: bool) -> int:
     if not dry:
         LOG_FILE.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n"
                                     for e in lines[:keep]), encoding="utf-8")
+        jellyfin_after_renames(len(lines) - keep)
     return 0
 
 
@@ -1449,8 +1725,13 @@ USAGE = """usage:
                                 the rest is offered to pick from
   tmdbtag [-n] check PATH...    check existing tags, set contradicting NFOs aside
   tmdbtag [-n] undo             undo the last run
+  tmdbtag [-n] --id N FILE...   tag these files with TMDB id N, no search
+  tmdbtag jellyfin [off]        set up (or forget) the Jellyfin server that
+                                is told to rescan after each run
 
-  -n    dry run: show what would happen, change nothing
+  -n      dry run: show what would happen, change nothing
+  --json  report on stdout as JSON for scripts; never asks, uncertain
+          files stay untagged and list their candidates
 
 Already tagged files are skipped when scanning a folder. Pass a single
 tagged file directly to re-identify it. The TMDB API key is asked for on
@@ -1459,12 +1740,26 @@ the first run. Set TMDBTAG_LANG=de for German output.
 
 
 def parse_args(argv: list[str]) -> tuple[str, list[str], bool]:
-    """(mode, paths, dry run) — deliberately without argparse: three modes, one flag."""
+    """(mode, paths, dry run) — deliberately without argparse: a few modes, few flags.
+
+    --json is set globally (JSON_OUT); --id N turns the mode into "set" with
+    the id as the first of the paths.
+    """
+    global JSON_OUT
     dry = False
     rest = []
-    for a in argv:
+    set_id = None
+    args = iter(argv)
+    for a in args:
         if a in ("-n", "--dry-run"):
             dry = True
+        elif a == "--json":
+            JSON_OUT = True
+        elif a == "--id" or a.startswith("--id="):
+            raw = a[5:] if a.startswith("--id=") else next(args, "")
+            if not raw.isdigit() or int(raw) <= 0:
+                raise SystemExit(_("--id needs a TMDB id (a number)"))
+            set_id = raw
         elif a in ("-h", "--help"):
             info(USAGE.rstrip())
             raise SystemExit(0)
@@ -1473,16 +1768,25 @@ def parse_args(argv: list[str]) -> tuple[str, list[str], bool]:
         else:
             rest.append(a)
     mode = "tag"
-    if rest and rest[0] in ("check", "undo"):
+    if rest and rest[0] in ("check", "undo", "jellyfin"):
         mode = rest.pop(0)
+    if set_id is not None:
+        if mode != "tag":
+            raise SystemExit(_("--id only goes with tagging, not with {mode}").format(mode=mode))
+        return "set", [set_id, *rest], dry
     return mode, rest, dry
 
 
 def main(argv: list[str] | None = None) -> int:
-    global RUN_ID
+    global RUN_ID, JSON_OUT
     RUN_ID = datetime.now().strftime("%Y%m%d-%H%M%S-%f-") + str(os.getpid())
+    JSON_OUT = False
     mode, paths, dry = parse_args(sys.argv[1:] if argv is None else argv)
+    if JSON_OUT and mode not in ("tag", "set"):
+        raise SystemExit(_("--json only goes with tagging"))
 
+    if mode == "jellyfin":
+        return setup_jellyfin(paths)
     if mode == "undo":
         if paths:
             raise SystemExit(_("undo takes no path."))
@@ -1492,6 +1796,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     tmdb = Tmdb(load_key())
+    if mode == "set":
+        return run_set(tmdb, int(paths[0]), paths[1:], dry)
     files = collect(paths)
     if not files:
         raise SystemExit(_("No video files found."))
@@ -1525,12 +1831,15 @@ def _progress_header(f: Path, idx: int, total: int, started: float) -> str:
     return f"{counter}{bold(f.name)}"
 
 
-def _resolve_movie(tmdb: Tmdb, f: Path, mode: str, header: str) -> dict | None:
+def _resolve_movie(tmdb: Tmdb, f: Path, mode: str, header: str,
+                   report: dict | None = None) -> dict | None:
     """Determine a file's film by searching.
 
     TmdbUnavailable is passed on to the caller, which counts the error streak.
     """
+    report = {} if report is None else report
     title, year = parse_release(strip_tag(source_name(f)))
+    report["detected"] = {"title": title, "year": year}
     info(header)
     tagged = TAG_RE.search(f.name)
     if tagged:
@@ -1542,12 +1851,25 @@ def _resolve_movie(tmdb: Tmdb, f: Path, mode: str, header: str) -> dict | None:
                      + (f" ({year})" if year else _(" (no year)"))))
     if is_episode(strip_tag(source_name(f))):
         info("   " + yellow(_("episode of a series → belongs in the shows library")))
+        report["status"] = "episode"
         return None
     cands = find_candidates(tmdb, title, year)
-    return choose(cands, title, year, mode, tmdb, f)
+    return choose(cands, title, year, mode, tmdb, f, report)
 
 
-def _tagging_summary(done: int, skipped: int, failed: int, dry: bool) -> int:
+def _tag_one(f: Path, movie: dict, dry: bool, retag: bool, report: dict) -> bool:
+    """Rename one file (and its sidecars) and settle its NFO; True if renamed."""
+    after = apply_tag(f, movie, dry, retag=retag)
+    report.update(id=movie["id"], title=movie.get("title"), year=year_of(movie))
+    if after != f:
+        report["renamed_to"] = str(after)
+    if settle_nfo(f, after, movie["id"], dry):
+        report["nfo_set_aside"] = True
+    return after != f
+
+
+def _tagging_summary(done: int, skipped: int, failed: int, dry: bool,
+                     in_jellyfin: str | None = None) -> int:
     parts = [_("{n} tagged").format(n=done), _("{n} skipped").format(n=skipped)]
     if failed:
         parts.append(_("{n} errors").format(n=failed))
@@ -1555,8 +1877,17 @@ def _tagging_summary(done: int, skipped: int, failed: int, dry: bool) -> int:
          + (dim(_("  (dry run)")) if dry else ""))
     if done and not dry:
         info(dim(_("   Undo: tmdbtag undo")))
-        info(dim(_("Now in Jellyfin: Library → Scan (tick 'Replace metadata' if needed).")))
+        if in_jellyfin != "scan":
+            info(dim(_("Now in Jellyfin: Library → Scan (tick 'Replace metadata' if needed).")))
     return 0
+
+
+def _emit_report(files: list[dict], dry: bool, already: int, in_jellyfin: str | None) -> None:
+    """The --json report: one entry per file looked at, on stdout."""
+    if JSON_OUT:
+        print(json.dumps({"tmdbtag": VERSION, "dry_run": dry, "already_tagged": already,
+                          "jellyfin": in_jellyfin, "files": files},
+                         ensure_ascii=False, indent=2), flush=True)
 
 
 def run_tagging(tmdb: Tmdb, files: list[Path], explicit: set, dry: bool) -> int:
@@ -1566,11 +1897,14 @@ def run_tagging(tmdb: Tmdb, files: list[Path], explicit: set, dry: bool) -> int:
     to pick from. Without a terminal they stay untagged — a later run in a
     terminal then catches exactly those, because everything else is tagged.
     """
-    done = failed = net_errors = 0
+    done = failed = net_errors = renamed = 0
+    reports: list[dict] = []
     files, skipped = _split_tagged(files, explicit)
+    already = skipped
     total = len(files)
     if not total:
         info(bold(_("Nothing to do — everything is already tagged.")))
+        _emit_report([], dry, already, None)
         return 0
     info(bold(_("{n} to process").format(n=total)))
     prefetch(tmdb, files, WORKERS)
@@ -1581,11 +1915,14 @@ def run_tagging(tmdb: Tmdb, files: list[Path], explicit: set, dry: bool) -> int:
         header = _progress_header(f, idx, total, started)
         retag = bool(TAG_RE.search(f.name))
         # Re-identifying means the user doubts the tag — so always ask.
-        mode = "ask" if retag and sys.stdin.isatty() else "auto"
+        mode = "ask" if retag and interactive() else "auto"
+        report: dict = {"file": str(f)}
+        reports.append(report)
         try:
-            movie = _resolve_movie(tmdb, f, mode, header)
+            movie = _resolve_movie(tmdb, f, mode, header, report)
         except TmdbUnavailable as e:
             err(_("   TMDB unreachable: {e} → skipped").format(e=e))
+            report.update(status="error", error=str(e))
             failed += 1
             net_errors += 1
             if net_errors >= 5:
@@ -1602,11 +1939,65 @@ def run_tagging(tmdb: Tmdb, files: list[Path], explicit: set, dry: bool) -> int:
             info("")
             continue
 
-        apply_tag(f, movie, dry, retag=retag)
+        renamed += _tag_one(f, movie, dry, retag, report)
         done += 1
         info("")
 
-    return _tagging_summary(done, skipped, failed, dry)
+    in_jellyfin = None if dry else jellyfin_after_renames(renamed)
+    _emit_report(reports, dry, already, in_jellyfin)
+    return _tagging_summary(done, skipped, failed, dry, in_jellyfin)
+
+
+def run_set(tmdb: Tmdb, mid: int, paths: list[str], dry: bool) -> int:
+    """--id N FILE...: tag the given files with a known id, without searching.
+
+    For when the decision was made elsewhere — by a person reading the
+    --json report, say. Only files: an id for a whole folder is a mistake.
+    """
+    if not paths:
+        raise SystemExit(_("--id needs at least one file."))
+    for raw in paths:
+        if Path(raw).expanduser().is_dir():
+            raise SystemExit(_("--id takes files, not folders: {p}").format(p=raw))
+    files = collect(paths, min_size=0)
+    if not files:
+        raise SystemExit(_("No video files found."))
+    try:
+        movie = tmdb.details(mid)
+    except TmdbUnavailable as e:
+        raise SystemExit(_("TMDB unreachable: {e}").format(e=e))
+    if not movie or not movie.get("id"):
+        raise SystemExit(_("id {mid} does not exist on TMDB").format(mid=mid))
+    info(bold("#{mid} ".format(mid=mid)) + fmt_result(movie).split("\n")[0])
+    info("")
+
+    reports: list[dict] = []
+    done = renamed = 0
+    rt = movie.get("runtime") or 0
+    for f in files:
+        report: dict = {"file": str(f), "status": "match", "via": "id"}
+        reports.append(report)
+        info(bold(f.name))
+        if build_tag(mid) in f.name:
+            info("   " + dim(_("already carries this tag")))
+            report["status"] = "unchanged"
+            settle_nfo(f, f, mid, dry)
+            info("")
+            continue
+        # Same gross-mismatch rule as check: a wrong id given by hand should
+        # not go through without a word.
+        mins = media_duration(f)
+        if mins and rt and abs(rt - mins) > max(30, rt * 0.4):
+            warn(_("runtime {mins} min vs TMDB {rt} min — is it the right film?")
+                 .format(mins=mins, rt=rt))
+            report["runtime_mismatch"] = {"file": mins, "tmdb": rt}
+        renamed += _tag_one(f, movie, dry, bool(TAG_RE.search(f.name)), report)
+        done += 1
+        info("")
+
+    in_jellyfin = None if dry else jellyfin_after_renames(renamed)
+    _emit_report(reports, dry, 0, in_jellyfin)
+    return _tagging_summary(done, len(files) - done, 0, dry, in_jellyfin)
 
 
 if __name__ == "__main__":

@@ -1265,3 +1265,340 @@ class TestLanguageSwitch(E2EBase):
         missing = [k for k in t._DE
                    if k.split("{")[0].split("\n")[0][:22].strip() not in body]
         self.assertEqual(missing, [], f"unreachable translations: {missing}")
+
+
+# --------------------------------------------------------------------------- #
+# 2.2: --json, --id, NFOs after tagging, Jellyfin
+# --------------------------------------------------------------------------- #
+
+TWO_HARBORS = {
+    "night harbor a": {"id": 9001, "title": "Night Harbor", "original_title": "Night Harbor",
+                       "release_date": "1994-02-01", "popularity": 10,
+                       "overview": "A ferry captain.", "runtime": 101},
+    "night harbor b": {"id": 9002, "title": "Night Harbor", "original_title": "Night Harbor",
+                       "release_date": "2011-06-01", "popularity": 9,
+                       "overview": "A diver.", "runtime": 88},
+}
+
+
+def harbor_get(self, path, **p):
+    """Two films of the same title: without a year in the name it stays open."""
+    if path == "/search/movie" and "night harbor" in t.norm(p.get("query", "")):
+        return {"results": list(TWO_HARBORS.values())}
+    if path.startswith("/movie/9"):
+        i = int(path.rsplit("/", 1)[-1])
+        return next((v for v in TWO_HARBORS.values() if v["id"] == i), {})
+    return fake_get(self, path, **p)
+
+
+class JsonBase(E2EBase):
+    def setUp(self):
+        super().setUp()
+        t.Tmdb._get = harbor_get
+
+    def run_split(self, *argv):
+        """stdout and stderr apart: in --json mode stdout must be the report alone."""
+        sys.argv = ["tmdbtag", *argv]
+        out, errs = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(errs):
+            rc = t.main()
+        return rc, out.getvalue(), errs.getvalue()
+
+
+class TestJsonReport(JsonBase):
+    def test_report_is_the_only_thing_on_stdout(self):
+        self.make("f/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP.mkv")
+        _, out, errs = self.run_split("--json", str(self.tmp))
+        report = json.loads(out)
+        self.assertIn("to process", errs)
+        self.assertEqual(report["dry_run"], False)
+        (row,) = report["files"]
+        self.assertEqual((row["status"], row["via"], row["id"]), ("match", "title", 387))
+        self.assertTrue(row["renamed_to"].endswith("[tmdbid-387].mkv"))
+        self.assertEqual(row["detected"], {"title": "Der Leuchtturm", "year": 1981})
+
+    def test_uncertain_files_list_their_candidates_and_are_never_asked(self):
+        self.make("f/Night.Harbor.German.1080p.BluRay.x264-GRP.mkv")
+        with mock.patch("builtins.input", side_effect=AssertionError("asked in --json mode")), \
+                mock.patch.object(sys.stdin, "isatty", return_value=True):
+            _, out, _e = self.run_split("--json", str(self.tmp))
+        (row,) = json.loads(out)["files"]
+        self.assertEqual(row["status"], "uncertain")
+        self.assertEqual({c["id"] for c in row["candidates"]}, {9001, 9002})
+        self.assertEqual({c.get("runtime") for c in row["candidates"]}, {101, 88})
+        self.assertIn("file_runtime", row)
+        self.assertIn("f/Night.Harbor.German.1080p.BluRay.x264-GRP.mkv", self.names())
+
+    def test_dry_run_reports_but_changes_nothing(self):
+        self.make("f/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP.mkv")
+        before = self.names()
+        _, out, _e = self.run_split("-n", "--json", str(self.tmp))
+        report = json.loads(out)
+        self.assertTrue(report["dry_run"])
+        self.assertEqual(report["files"][0]["id"], 387)
+        self.assertEqual(before, self.names())
+
+    def test_episodes_and_already_tagged_are_reported(self):
+        self.make("f/Some.Show.S01E02.German.1080p.WEB.x264-GRP.mkv")
+        self.make("f/Glass.Harbor.1999.1080p-GRP [tmdbid-603].mkv")
+        _, out, _e = self.run_split("--json", str(self.tmp))
+        report = json.loads(out)
+        self.assertEqual(report["already_tagged"], 1)
+        self.assertEqual([r["status"] for r in report["files"]], ["episode"])
+
+    def test_json_is_refused_for_check(self):
+        with self.assertRaises(SystemExit):
+            self.run_split("--json", "check", str(self.tmp))
+
+
+class TestSetId(JsonBase):
+    def test_tags_the_file_with_the_given_id(self):
+        v = self.make("f/Night.Harbor.German.1080p.BluRay.x264-GRP.mkv")
+        self.make("f/Night.Harbor.German.1080p.BluRay.x264-GRP.ger.srt", 10)
+        _, out = self.run_cli("--id", "9002", str(v))
+        got = self.names()
+        self.assertIn("f/Night.Harbor.German.1080p.BluRay.x264-GRP [tmdbid-9002].mkv", got)
+        self.assertIn("f/Night.Harbor.German.1080p.BluRay.x264-GRP [tmdbid-9002].ger.srt", got)
+        self.assertIn("1 tagged", out)
+
+    def test_equals_form_and_sidecar_path_work(self):
+        self.make("f/Night.Harbor.German.1080p.BluRay.x264-GRP.mkv")
+        nfo = self.tmp / "f/Night.Harbor.German.1080p.BluRay.x264-GRP.nfo"
+        nfo.write_text("<movie><title>x</title></movie>")
+        self.run_cli("--id=9001", str(nfo))
+        self.assertIn("f/Night.Harbor.German.1080p.BluRay.x264-GRP [tmdbid-9001].mkv",
+                      self.names())
+
+    def test_replaces_an_existing_tag(self):
+        v = self.make("f/Night.Harbor.German.1080p-GRP [tmdbid-9001].mkv")
+        self.run_cli("--id", "9002", str(v))
+        self.assertEqual(self.names(), ["f", "f/Night.Harbor.German.1080p-GRP [tmdbid-9002].mkv"])
+
+    def test_unknown_id_is_refused(self):
+        v = self.make("f/Night.Harbor.German.1080p.BluRay.x264-GRP.mkv")
+        with self.assertRaises(SystemExit) as cm:
+            self.run_cli("--id", "123456", str(v))
+        self.assertIn("does not exist", str(cm.exception))
+        self.assertIn("f/Night.Harbor.German.1080p.BluRay.x264-GRP.mkv", self.names())
+
+    def test_folders_are_refused(self):
+        self.make("f/Night.Harbor.German.1080p.BluRay.x264-GRP.mkv")
+        with self.assertRaises(SystemExit) as cm:
+            self.run_cli("--id", "9001", str(self.tmp / "f"))
+        self.assertIn("not folders", str(cm.exception))
+
+    def test_bad_id_values_are_refused(self):
+        for bad in (["--id"], ["--id", "abc", "x.mkv"], ["--id=0", "x.mkv"],
+                    ["check", "--id", "5", "x"]):
+            with self.subTest(argv=bad), self.assertRaises(SystemExit):
+                self.run_cli(*bad)
+
+    def test_dry_run_and_undo(self):
+        v = self.make("f/Night.Harbor.German.1080p.BluRay.x264-GRP.mkv")
+        before = self.names()
+        self.run_cli("-n", "--id", "9001", str(v))
+        self.assertEqual(before, self.names())
+        self.run_cli("--id", "9001", str(v))
+        self.run_cli("undo")
+        self.assertEqual(before, self.names())
+
+    def test_gross_runtime_mismatch_is_warned_about(self):
+        v = self.make("f/Night.Harbor.German.1080p.BluRay.x264-GRP.mkv")
+        with mock.patch.object(t, "media_duration", return_value=30):
+            _, out, _e = self.run_split("--json", "--id", "9001", str(v))
+        (row,) = json.loads(out)["files"]
+        self.assertEqual(row["runtime_mismatch"], {"file": 30, "tmdb": 101})
+
+
+class TestNfoAfterTagging(JsonBase):
+    def test_contradicting_nfo_is_set_aside_when_tagging(self):
+        d = "Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP"
+        self.make(f"f/{d}.mkv")
+        (self.tmp / f"f/{d}.nfo").write_text("<movie><tmdbid>106646</tmdbid></movie>")
+        _, out = self.run_cli(str(self.tmp))
+        got = self.names()
+        self.assertIn(f"f/{d} [tmdbid-387].mkv", got)
+        self.assertIn(f"f/{d} [tmdbid-387].nfo.bak", got)
+        self.assertNotIn(f"f/{d} [tmdbid-387].nfo", got)
+        self.assertIn("106646", out)
+
+    def test_agreeing_nfo_stays(self):
+        d = "Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP"
+        self.make(f"f/{d}.mkv")
+        (self.tmp / f"f/{d}.nfo").write_text("<movie><tmdbid>387</tmdbid></movie>")
+        self.run_cli(str(self.tmp))
+        self.assertIn(f"f/{d} [tmdbid-387].nfo", self.names())
+
+    def test_dry_run_leaves_the_nfo(self):
+        d = "Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP"
+        self.make(f"f/{d}.mkv")
+        (self.tmp / f"f/{d}.nfo").write_text("<movie><tmdbid>106646</tmdbid></movie>")
+        before = self.names()
+        _, out = self.run_cli("-n", str(self.tmp))
+        self.assertEqual(before, self.names())
+        self.assertIn("NFO set aside", out)
+
+    def test_undo_brings_the_nfo_back(self):
+        d = "Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP"
+        self.make(f"f/{d}.mkv")
+        (self.tmp / f"f/{d}.nfo").write_text("<movie><tmdbid>106646</tmdbid></movie>")
+        before = self.names()
+        self.run_cli(str(self.tmp))
+        self.run_cli("undo")
+        self.assertEqual(before, self.names())
+
+
+class FakeJellyfin:
+    """Records what tmdbtag asks of Jellyfin; `fail` makes every call fail."""
+
+    def __init__(self, movies=None, fail=None):
+        self.calls, self._movies, self.fail = [], movies or {}, fail
+
+    def __call__(self, method, path, **params):
+        self.calls.append((method, path, params))
+        if self.fail:
+            raise t.JellyfinError(self.fail)
+        if path == "/Items":
+            return {"Items": [{"Id": i, "Path": p} for p, i in self._movies.items()]}
+        if path == "/System/Info":
+            return {"ServerName": "box", "Version": "12.0.0"}
+        return {}
+
+
+class TestJellyfin(JsonBase):
+    def setUp(self):
+        super().setUp()
+        self.env = mock.patch.dict(os.environ, {}, clear=False)
+        self.env.start()
+        for k in ("JELLYFIN_URL", "JELLYFIN_API_KEY"):
+            os.environ.pop(k, None)
+
+    def tearDown(self):
+        self.env.stop()
+        super().tearDown()
+
+    def configure(self):
+        t.save_config({"api_key": "k", "jellyfin_url": "http://box:8096", "jellyfin_key": "j"})
+
+    def test_nothing_is_sent_without_a_server(self):
+        self.make("f/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP.mkv")
+        fake = FakeJellyfin()
+        with mock.patch.object(t.Jellyfin, "_call", fake):
+            _, out = self.run_cli(str(self.tmp))
+        self.assertEqual(fake.calls, [])
+        self.assertIn("Library → Scan", out)
+
+    def test_a_scan_is_started_after_renames(self):
+        self.configure()
+        self.make("f/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP.mkv")
+        fake = FakeJellyfin()
+        with mock.patch.object(t.Jellyfin, "_call", fake):
+            _, out = self.run_cli(str(self.tmp))
+        self.assertEqual(fake.calls, [("POST", "/Library/Refresh", {})])
+        self.assertIn("library scan started", out)
+        self.assertNotIn("Library → Scan", out)
+
+    def test_no_scan_in_a_dry_run_or_without_renames(self):
+        self.configure()
+        self.make("f/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP.mkv")
+        self.make("f/Night.Harbor.German.1080p.BluRay.x264-GRP.mkv")
+        fake = FakeJellyfin()
+        with mock.patch.object(t.Jellyfin, "_call", fake):
+            self.run_cli("-n", str(self.tmp))
+            self.run_cli(str(self.tmp / "f" / "Night.Harbor.German.1080p.BluRay.x264-GRP.mkv"))
+        self.assertEqual(fake.calls, [])
+
+    def test_an_unreachable_server_does_not_fail_the_run(self):
+        self.configure()
+        self.make("f/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP.mkv")
+        with mock.patch.object(t.Jellyfin, "_call", FakeJellyfin(fail="connection refused")):
+            rc, out, _e = self.run_split("--json", str(self.tmp))
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["jellyfin"], "error: connection refused")
+        self.assertIn("f/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP [tmdbid-387].mkv",
+                      self.names())
+
+    def test_check_replaces_metadata_of_films_whose_nfo_went(self):
+        self.configure()
+        name = "The.Hollow.Gate.2017.German.1080p-GRP [tmdbid-405775].mkv"
+        v = self.make(f"f/{name}")
+        v.with_suffix(".nfo").write_text("<movie><tmdbid>106646</tmdbid></movie>")
+        fake = FakeJellyfin(movies={f"/srv/media/Filme/{name}": "abc123",
+                                    "/srv/media/Filme/Other.mkv": "zzz"})
+        with mock.patch.object(t.Jellyfin, "_call", fake):
+            _, out = self.run_cli("check", str(self.tmp))
+        refresh = [c for c in fake.calls if c[1].endswith("/Refresh")]
+        self.assertEqual(len(refresh), 1)
+        method, path, params = refresh[0]
+        self.assertEqual(path, "/Items/abc123/Refresh")
+        self.assertEqual(params["ReplaceAllMetadata"], "true")
+        self.assertIn("is being replaced", out)
+
+    def test_undo_starts_a_scan(self):
+        self.make("f/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP.mkv")
+        self.run_cli(str(self.tmp))
+        self.configure()
+        fake = FakeJellyfin()
+        with mock.patch.object(t.Jellyfin, "_call", fake):
+            self.run_cli("undo")
+        self.assertEqual(fake.calls, [("POST", "/Library/Refresh", {})])
+
+    def test_environment_wins_over_the_config(self):
+        self.configure()
+        with mock.patch.dict(os.environ, {"JELLYFIN_URL": "http://other:8096/",
+                                          "JELLYFIN_API_KEY": "e"}):
+            jf = t.jellyfin()
+        self.assertEqual((jf.url, jf.key), ("http://other:8096", "e"))
+
+    def test_setup_tests_the_server_and_keeps_the_tmdb_key(self):
+        t.save_config({"api_key": "tmdb-key"})
+        fake = FakeJellyfin()
+        with mock.patch.object(t.Jellyfin, "_call", fake), \
+                mock.patch("builtins.input", return_value="box:8096"), \
+                mock.patch("getpass.getpass", return_value=" jf-key "), \
+                mock.patch.object(sys.stdin, "isatty", return_value=True):
+            _, out = self.run_cli("jellyfin")
+        cfg = json.loads(t.CONFIG_FILE.read_text())
+        self.assertEqual(cfg, {"api_key": "tmdb-key", "jellyfin_url": "http://box:8096",
+                               "jellyfin_key": "jf-key"})
+        self.assertIn("box (Jellyfin 12.0.0)", out)
+        self.assertEqual(oct(t.CONFIG_FILE.stat().st_mode)[-3:], "600")
+        self.run_cli("jellyfin", "off")
+        self.assertEqual(json.loads(t.CONFIG_FILE.read_text()), {"api_key": "tmdb-key"})
+
+    def test_setup_stores_nothing_when_the_server_refuses(self):
+        with mock.patch.object(t.Jellyfin, "_call", FakeJellyfin(fail="API key rejected (401)")), \
+                mock.patch("builtins.input", return_value="http://box:8096"), \
+                mock.patch("getpass.getpass", return_value="bad"), \
+                mock.patch.object(sys.stdin, "isatty", return_value=True):
+            with self.assertRaises(SystemExit) as cm:
+                self.run_cli("jellyfin")
+        self.assertIn("401", str(cm.exception))
+        self.assertFalse(t.CONFIG_FILE.exists())
+
+    def test_saving_the_tmdb_key_keeps_the_jellyfin_settings(self):
+        self.configure()
+        with redirect_stdout(io.StringIO()):
+            t.save_key("new")
+        cfg = json.loads(t.CONFIG_FILE.read_text())
+        self.assertEqual((cfg["api_key"], cfg["jellyfin_key"]), ("new", "j"))
+
+    def test_the_request_carries_the_token_header(self):
+        seen = {}
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake_open(req, timeout):
+            seen["url"], seen["method"] = req.full_url, req.get_method()
+            seen["auth"] = req.get_header("Authorization")
+            return Resp(b"")
+
+        with mock.patch("urllib.request.urlopen", fake_open):
+            t.Jellyfin("http://box:8096/", "tok").scan()
+        self.assertEqual((seen["url"], seen["method"]), ("http://box:8096/Library/Refresh", "POST"))
+        self.assertIn('Token="tok"', seen["auth"])

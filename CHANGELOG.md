@@ -1,5 +1,24 @@
 # Changelog
 
+## v2.2.0 — 2026-12-13
+
+- **`--json`** prints a machine-readable report on stdout (progress goes to
+  stderr) and never asks: confident matches are tagged, uncertain files list
+  their candidates with score and runtime. With `-n` it is a plan that changes
+  nothing.
+- **`--id N FILE...`** tags files with a known TMDB id, without searching.
+  Files only, never folders; the id must exist; a grossly different runtime
+  is warned about.
+- **Jellyfin:** `tmdbtag jellyfin` stores the server address and an API key.
+  After tagging and `undo` a library scan is started; after `check` set NFOs
+  aside, those films get their metadata replaced. Nothing is sent in a dry
+  run, an unreachable server never fails the run.
+- **NFOs while tagging:** an NFO that names a different film is now set aside
+  to `.nfo.bak` when the file is tagged. Before, only `check` did this, and
+  Jellyfin kept showing the old film until then.
+- Saving the TMDB key no longer drops other settings from `config.json`.
+- The GitHub Actions workflow is gone; run the tests locally.
+
 ## v2.1.0 — 2026-10-17
 
 - Series episodes (`S01E02`, `E02` in the name) are never tagged as a film
