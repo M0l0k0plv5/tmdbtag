@@ -366,6 +366,31 @@ class TestEndToEnd(E2EBase):
         self.run_cli("undo")
         self.assertEqual(before, self.names())
 
+    def test_sidecars_of_similar_names_are_left_alone(self):
+        d = "f/Der.Leuchtturm.1981"
+        for name in (f"{d}.mkv", f"{d}.ger.srt", f"{d}-poster.jpg", f"{d}s.srt", f"{d} 3.de.srt",
+                     f"{d}.Extended.mkv", f"{d}.Extended.ger.srt"):
+            self.make(name)
+        got = [p.name for p in t.sidecars(self.tmp / f"{d}.mkv")]
+        self.assertEqual(got, ["Der.Leuchtturm.1981-poster.jpg", "Der.Leuchtturm.1981.ger.srt"])
+        got = [p.name for p in t.sidecars(self.tmp / f"{d}.Extended.mkv")]
+        self.assertEqual(got, ["Der.Leuchtturm.1981.Extended.ger.srt"])
+
+    def test_undo_never_overwrites_a_new_file(self):
+        name = "f/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP"
+        self.make(f"{name}.mkv")
+        self.run_cli(str(self.tmp))
+        new = self.tmp / f"{name}.mkv"
+        new.write_bytes(b"new")
+        rc, _ = self.run_cli("undo")
+        self.assertEqual(rc, 1)
+        self.assertEqual(new.read_bytes(), b"new")
+        self.assertTrue((self.tmp / f"{name} [tmdbid-387].mkv").exists())
+        new.unlink()  # out of the way: the same undo works now
+        rc, _ = self.run_cli("undo")
+        self.assertEqual(rc, 0)
+        self.assertTrue(new.exists())
+
     def test_undo_takes_back_only_the_last_run(self):
         self.make("a/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP.mkv")
         self.run_cli(str(self.tmp / "a"))
@@ -1201,12 +1226,16 @@ class TestMultiPart(E2EBase):
             ("Film 2000 - part1", "Film 2000", 1),
             ("Film.2000.Teil2", "Film.2000", 2),
             ("Film.2000.disc1.German", "Film.2000.German", 1),
+            ("Film.CD1.2000", "Film.2000", 1),
+            ("Film.Part.2.2004.CD1", "Film.Part.2.2004", 1),
         ]:
             with self.subTest(stem=stem):
                 self.assertEqual(t.split_part(stem), (base, part))
 
     def test_split_part_leaves_normal_names_alone(self):
-        for stem in ["Der.Leuchtturm.1981.German-GRP", "Harper's 11", "Reactor 2"]:
+        for stem in ["Der.Leuchtturm.1981.German-GRP", "Harper's 11", "Reactor 2",
+                     "Der.Film.Teil.2.2011.German-GRP", "Some.Film.Part.2.2004.1080p-GRP",
+                     "Some Film Part 2 (2004)"]:
             self.assertEqual(t.split_part(stem), (stem, None))
 
     def test_both_parts_get_the_tag_and_a_part_suffix(self):

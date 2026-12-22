@@ -208,6 +208,10 @@ _DE = {
         "{n} von {total} verdächtig",
     "   Re-identify one: tmdbtag FILE":
         "   Einzeln neu zuordnen: tmdbtag DATEI",
+    'file: "{title}" ({year})   TMDB #{mid}: "{mt}" ({ry})':
+        'Datei: "{title}" ({year})   TMDB #{mid}: "{mt}" ({ry})',
+    'detected: "{title}"':
+        'erkannt: "{title}"',
     "No tagged files found.":
         "Keine getaggten Dateien gefunden.",
     "checking {n} tagged files":
@@ -218,6 +222,8 @@ _DE = {
         "Kein Rename-Log vorhanden.",
     "missing, skipped: {name}":
         "fehlt, übersprungen: {name}",
+    "old name is taken, skipped: {name}":
+        "alter Name ist vergeben, übersprungen: {name}",
     "{n} rename(s) undone":
         "{n} Umbenennung(en) rückgängig gemacht",
     "unknown option: {opt}":
@@ -949,21 +955,34 @@ def unique_path(p: Path) -> Path:
         i += 1
 
 
+# What may follow the film's stem in a sidecar's name: ".ger.srt", "-poster.jpg",
+# " - forced.srt", " [tmdbid-…].nfo" — but not "s.srt" (Alien → Aliens) nor
+# " 3.srt" (Alien → Alien 3)
+SIDECAR_REST_RE = re.compile(r"[._-]|\s+[-\[]")
+
+
 def sidecars(video: Path) -> list[Path]:
-    """Subtitles/NFO/posters with the same stem.
+    """Subtitles/NFO/posters that belong to this video.
+
+    That is the video's stem followed by a separator. If the name also fits a
+    video with a longer stem in the same folder (Alien.mkv and
+    Alien.Resurrection.mkv), the file belongs to that one.
 
     Compared in NFC, because macOS mixes NFC and NFD names: a subtitle from
     another system otherwise has the same visible name as the film but is a
     different string — and would be left behind when renaming.
     """
-    out = []
     stem = nfc(video.stem)
-    for f in video.parent.iterdir():
-        if f == video or f.is_dir():
-            continue
-        if nfc(f.name).startswith(stem) and f.suffix.lower() not in VIDEO_EXT:
-            out.append(f)
-    return sorted(out)
+
+    def fits(name: str, stem: str) -> bool:
+        return name.startswith(stem) and bool(SIDECAR_REST_RE.match(name, len(stem)))
+
+    files = [f for f in video.parent.iterdir() if f != video and not f.is_dir()]
+    longer = [nfc(f.stem) for f in files if f.suffix.lower() in VIDEO_EXT
+              and len(nfc(f.stem)) > len(stem)]
+    return sorted(f for f in files if f.suffix.lower() not in VIDEO_EXT
+                  and fits(nfc(f.name), stem)
+                  and not any(fits(nfc(f.name), other) for other in longer))
 
 
 def sidecar_rest(video: Path, sc: Path) -> str:
@@ -1440,7 +1459,8 @@ def save_key(key: str):
 
 
 PART_RE = re.compile(
-    r"[ ._-]*\b(?:cd|disc|disk|part|pt|teil)[ ._-]?(\d{1,2})\b", re.I)
+    r"[ ._-]*\b(cd|disc|disk|part|pt|teil)[ ._-]?(\d{1,2})\b", re.I)
+YEAR_AFTER_RE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 
 
 def split_part(stem: str) -> tuple[str, int | None]:
@@ -1449,12 +1469,16 @@ def split_part(stem: str) -> tuple[str, int | None]:
     A film on two files carries the same title in both; without this split
     both would get an identical target name, and the duplicate check would
     report them as duplicates.
+
+    "Part"/"Teil" before the year belongs to the title (Some.Film.Part.2.2004
+    is a film of its own), only after it does it number the files.
     """
-    m = PART_RE.search(stem)
-    if not m:
-        return stem, None
-    base = (stem[:m.start()] + stem[m.end():])
-    return re.sub(r"\s{2,}", " ", base).strip(" ._-"), int(m.group(1))
+    for m in PART_RE.finditer(stem):
+        if m.group(1).lower() in ("part", "pt", "teil") and YEAR_AFTER_RE.search(stem, m.end()):
+            continue
+        base = (stem[:m.start()] + stem[m.end():])
+        return re.sub(r"\s{2,}", " ", base).strip(" ._-"), int(m.group(2))
+    return stem, None
 
 
 def strip_tag(text: str) -> str:
@@ -1699,21 +1723,29 @@ def undo_last(dry: bool) -> int:
     if last is not None:
         while keep > 0 and lines[keep - 1].get("run") == last:
             keep -= 1
+    undone, blocked = 0, []
     for e in reversed(lines[keep:]):
         dst, src = Path(e["to"]), Path(e["from"])
         if not dst.exists():
             warn(_("missing, skipped: {name}").format(name=dst.name))
             continue
+        # rename() would silently replace a file that has the old name by now
+        # (the same file under both names: a rename of case or normalization)
+        if src.exists() and not src.samefile(dst):
+            warn(_("old name is taken, skipped: {name}").format(name=src.name))
+            blocked.insert(0, e)
+            continue
         info(f"{dst.name}\n  → {src.name}")
         if not dry:
             dst.rename(src)
-    info(bold(_("{n} rename(s) undone").format(n=len(lines) - keep))
+        undone += 1
+    info(bold(_("{n} rename(s) undone").format(n=undone))
          + (dim(_("  (dry run)")) if dry else ""))
     if not dry:
         LOG_FILE.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n"
-                                    for e in lines[:keep]), encoding="utf-8")
-        jellyfin_after_renames(len(lines) - keep)
-    return 0
+                                    for e in lines[:keep] + blocked), encoding="utf-8")
+        jellyfin_after_renames(undone)
+    return 1 if blocked else 0
 
 
 # --------------------------------------------------------------------------- #

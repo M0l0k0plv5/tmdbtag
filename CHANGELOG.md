@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Sidecars of other films are left alone.** Tagging `Alien.mkv` also renamed
+  `Aliens.srt` and `Alien 3.de.srt`, because their names begin the same way. The
+  name now has to end or go on with a separator, and a file that also fits a
+  video with a longer name belongs to that one.
+- **`undo` never overwrites a file.** If there is a file under the old name again,
+  the rename is skipped, said so (exit code 1) and kept in the log.
+- `Part 2`/`Teil 2` before the year is part of the title: `Some.Film.Part.2.2004`
+  is no longer renamed to `… - part2`. After the year it numbers the files, as before.
+- `undo` counts only what it took back. Two missing German texts added.
+
 ## v2.2.0 — 2026-12-13
 
 - **`--json`** prints a machine-readable report on stdout (progress goes to
