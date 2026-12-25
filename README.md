@@ -183,7 +183,8 @@ The interface is English. Set `TMDBTAG_LANG=de` for German output.
 
 - Dry run first; `-n` changes nothing and logs nothing.
 - Every rename is logged to `~/.config/tmdbtag/renames.jsonl`; `tmdbtag undo` reverts the
-  whole last run, even one cut short by Ctrl-C.
+  whole last run, even one cut short by Ctrl-C. Files on a drive or share that isn't
+  connected stay in the log for another try; deleted ones are dropped.
 - `sample` files and videos under 50 MB are ignored when scanning.
 - Files that already carry a tag are skipped when scanning a folder.
 - Subtitles, NFOs and posters sharing the file's name are renamed along. An NFO naming a

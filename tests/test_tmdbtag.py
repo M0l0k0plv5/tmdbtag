@@ -391,6 +391,69 @@ class TestEndToEnd(E2EBase):
         self.assertEqual(rc, 0)
         self.assertTrue(new.exists())
 
+    def _tag_on_a_drive(self):
+        """Two tagged films in folders of their own, on a drive at drive/."""
+        drive = (self.tmp / "drive").resolve()
+        ismount = os.path.ismount
+        patch = mock.patch("os.path.ismount",
+                           lambda p: ismount(p) or (Path(p) == drive and drive.exists()))
+        patch.start()
+        self.addCleanup(patch.stop)
+        for name in ("Der.Leuchtturm.1981", "The.Glass.Harbor.1999"):
+            self.make(f"drive/{name}/{name}.German.1080p.BluRay.x264-GRP.mkv")
+        before = self.names()
+        self.run_cli(str(drive))
+        return drive, before
+
+    def test_undo_keeps_the_log_while_the_drive_is_away(self):
+        drive, before = self._tag_on_a_drive()
+        log = t.LOG_FILE.read_text()
+        drive.rename(drive.with_name("unplugged"))
+        for argv in (["-n", "undo"], ["undo"], ["undo"]):
+            rc, out = self.run_cli(*argv)
+            self.assertEqual(rc, 1)
+            self.assertIn("not reachable, kept in the log", out)
+            self.assertIn("0 rename(s) undone", out)
+            self.assertEqual(t.LOG_FILE.read_text(), log)
+        drive.with_name("unplugged").rename(drive)
+        rc, _ = self.run_cli("undo")
+        self.assertEqual(rc, 0)
+        self.assertEqual(before, self.names())
+        self.assertEqual(t.LOG_FILE.read_text(), "")
+
+    def test_undo_drops_a_deleted_film_and_does_the_rest(self):
+        drive, _ = self._tag_on_a_drive()
+        shutil.rmtree(drive / "Der.Leuchtturm.1981")
+        rc, out = self.run_cli("undo")
+        self.assertEqual(rc, 0)
+        self.assertIn("no longer there, dropped from the log", out)
+        self.assertIn("1 rename(s) undone", out)
+        self.assertEqual(t.LOG_FILE.read_text(), "")
+
+    def test_undo_understands_a_log_without_drives(self):
+        """Written by an older version: an emptied folder may be an unmounted share."""
+        (self.tmp / "share").mkdir()
+        old = {"run": "1", "from": str(self.tmp / "share/Film.mkv"),
+               "to": str(self.tmp / "share/Film [tmdbid-1].mkv")}
+        t.LOG_FILE.write_text(json.dumps(old) + "\n")
+        rc, _ = self.run_cli("undo")
+        self.assertEqual(rc, 1)
+        self.assertNotEqual(t.LOG_FILE.read_text(), "")
+        (self.tmp / "share/Other.mkv").write_text("x")
+        rc, _ = self.run_cli("undo")
+        self.assertEqual(rc, 0)
+        self.assertEqual(t.LOG_FILE.read_text(), "")
+
+    def test_undo_keeps_what_it_could_not_rename(self):
+        self.make("f/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP.mkv")
+        self.run_cli(str(self.tmp))
+        log = t.LOG_FILE.read_text()
+        with mock.patch.object(Path, "rename", side_effect=PermissionError("read-only")):
+            rc, out = self.run_cli("undo")
+        self.assertEqual(rc, 1)
+        self.assertIn("0 rename(s) undone", out)
+        self.assertEqual(t.LOG_FILE.read_text(), log)
+
     def test_undo_takes_back_only_the_last_run(self):
         self.make("a/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP.mkv")
         self.run_cli(str(self.tmp / "a"))

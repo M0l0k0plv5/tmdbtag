@@ -220,8 +220,12 @@ _DE = {
         "   … {idx}/{total} geprüft, {n} verdächtig",
     "No rename log found.":
         "Kein Rename-Log vorhanden.",
-    "missing, skipped: {name}":
-        "fehlt, übersprungen: {name}",
+    "no longer there, dropped from the log: {name}":
+        "nicht mehr da, aus dem Log entfernt: {name}",
+    "not reachable, kept in the log: {name}":
+        "nicht erreichbar, bleibt im Log: {name}",
+    "{n} file(s) are not reachable. Connect the drive or share and run undo again.\nIf they are gone for good, delete their lines from {path}":
+        "{n} Datei(en) nicht erreichbar. Laufwerk oder Freigabe verbinden und undo erneut starten.\nSind sie endgültig weg, ihre Zeilen aus {path} löschen",
     "old name is taken, skipped: {name}":
         "alter Name ist vergeben, übersprungen: {name}",
     "{n} rename(s) undone":
@@ -1197,6 +1201,15 @@ def media_duration(video: Path) -> int | None:
     return None
 
 
+def mount_point(path: Path) -> str:
+    """The drive or share a path is on — undo needs it to tell a deleted file
+    from one that is only out of reach."""
+    p = path.parent
+    while p != p.parent and not os.path.ismount(p):
+        p = p.parent
+    return str(p)
+
+
 def log_rename(entries: list[tuple[str, str]]):
     if not entries:
         return
@@ -1204,7 +1217,8 @@ def log_rename(entries: list[tuple[str, str]]):
     with LOG_FILE.open("a", encoding="utf-8") as fh:
         for src, dst in entries:
             fh.write(json.dumps({"t": datetime.now().strftime(ISO), "run": RUN_ID,
-                                 "from": src, "to": dst}, ensure_ascii=False) + "\n")
+                                 "from": src, "to": dst,
+                                 "mount": mount_point(Path(dst))}, ensure_ascii=False) + "\n")
 
 
 # --------------------------------------------------------------------------- #
@@ -1735,8 +1749,35 @@ def verify(tmdb: Tmdb, files: list[Path], dry: bool = False) -> int:
     return _verify_summary(len(tagged), suspect, len(fixed), dry, done_in_jellyfin)
 
 
+def is_gone(entry: dict) -> bool:
+    """Was a renamed file deleted or moved — or is its drive just not there?
+
+    Only a "no such file" on a mounted drive counts as gone. Entries written
+    up to 2.2.0 don't name the drive: there the folder has to be left, with
+    something in it, since an unmounted share leaves an empty one.
+    """
+    path = Path(entry["to"])
+    try:
+        path.lstat()
+        return False
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError:
+        return False
+    if entry.get("mount"):
+        return os.path.ismount(entry["mount"])
+    try:
+        return any(path.parent.iterdir())
+    except OSError:
+        return False
+
+
 def undo_last(dry: bool) -> int:
-    """Take back the last run — all renames with the same run id."""
+    """Take back the last run — all renames with the same run id.
+
+    What can't be taken back now stays in the log for another try; only files
+    that no longer exist are dropped, or they would block older runs forever.
+    """
     if not LOG_FILE.exists():
         raise SystemExit(_("No rename log found."))
     lines = [json.loads(l) for l in LOG_FILE.read_text(encoding="utf-8").splitlines()
@@ -1748,11 +1789,16 @@ def undo_last(dry: bool) -> int:
     if last is not None:
         while keep > 0 and lines[keep - 1].get("run") == last:
             keep -= 1
-    undone, blocked = 0, []
+    undone, unreachable, blocked = 0, 0, []
     for e in reversed(lines[keep:]):
         dst, src = Path(e["to"]), Path(e["from"])
-        if not dst.exists():
-            warn(_("missing, skipped: {name}").format(name=dst.name))
+        if not os.path.exists(dst):
+            if is_gone(e):
+                warn(_("no longer there, dropped from the log: {name}").format(name=dst.name))
+            else:
+                warn(_("not reachable, kept in the log: {name}").format(name=dst.name))
+                unreachable += 1
+                blocked.insert(0, e)
             continue
         # rename() would silently replace a file that has the old name by now
         # (the same file under both names: a rename of case or normalization)
@@ -1762,10 +1808,19 @@ def undo_last(dry: bool) -> int:
             continue
         info(f"{dst.name}\n  → {src.name}")
         if not dry:
-            dst.rename(src)
+            try:
+                dst.rename(src)
+            except OSError as ex:
+                err(_("   rename failed: {e}").format(e=ex))
+                blocked.insert(0, e)
+                continue
         undone += 1
     info(bold(_("{n} rename(s) undone").format(n=undone))
          + (dim(_("  (dry run)")) if dry else ""))
+    if unreachable:
+        info(_("{n} file(s) are not reachable. Connect the drive or share and run undo again.\n"
+               "If they are gone for good, delete their lines from {path}")
+             .format(n=unreachable, path=LOG_FILE))
     if not dry:
         LOG_FILE.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n"
                                     for e in lines[:keep] + blocked), encoding="utf-8")

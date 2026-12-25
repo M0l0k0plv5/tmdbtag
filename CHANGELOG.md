@@ -12,6 +12,11 @@
   video with a longer name belongs to that one.
 - **`undo` never overwrites a file.** If there is a file under the old name again,
   the rename is skipped, said so (exit code 1) and kept in the log.
+- **`undo` keeps what it can't reach.** With a drive or share not connected it
+  dropped the renames from the log, so they could never be taken back. They now
+  stay for another try, and `undo` says so (exit code 1). Films that were really
+  deleted are dropped, so they don't block older runs. For this the log also
+  notes the drive a file is on.
 - `Part 2`/`Teil 2` before the year is part of the title: `Some.Film.Part.2.2004`
   is no longer renamed to `… - part2`. After the year it numbers the files, as before.
 - `undo` counts only what it took back. Two missing German texts added.
