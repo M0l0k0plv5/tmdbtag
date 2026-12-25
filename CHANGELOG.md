@@ -22,6 +22,8 @@
 - **A failed rename is an error, not a tag.** In a read-only folder the film
   counted as tagged and its subtitles were renamed without it. Now they stay
   together, the report says `error` and the exit code is 1.
+- `-n jellyfin off` removed the settings despite the dry run; `-n jellyfin` now
+  only tests the connection.
 - `Part 2`/`Teil 2` before the year is part of the title: `Some.Film.Part.2.2004`
   is no longer renamed to `… - part2`. After the year it numbers the files, as before.
 - `undo` counts only what it took back. Two missing German texts added.

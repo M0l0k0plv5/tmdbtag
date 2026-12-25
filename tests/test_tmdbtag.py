@@ -1724,6 +1724,20 @@ class TestJellyfin(JsonBase):
         self.run_cli("jellyfin", "off")
         self.assertEqual(json.loads(t.CONFIG_FILE.read_text()), {"api_key": "tmdb-key"})
 
+    def test_dry_run_leaves_the_settings_alone(self):
+        self.configure()
+        before = t.CONFIG_FILE.read_text()
+        _, out = self.run_cli("-n", "jellyfin", "off")
+        self.assertIn("dry run", out)
+        self.assertEqual(t.CONFIG_FILE.read_text(), before)
+        with mock.patch.object(t.Jellyfin, "_call", FakeJellyfin()), \
+                mock.patch("builtins.input", return_value="other:8096"), \
+                mock.patch("getpass.getpass", return_value="new-key"), \
+                mock.patch.object(sys.stdin, "isatty", return_value=True):
+            _, out = self.run_cli("-n", "jellyfin")
+        self.assertIn("nothing stored", out)
+        self.assertEqual(t.CONFIG_FILE.read_text(), before)
+
     def test_setup_stores_nothing_when_the_server_refuses(self):
         with mock.patch.object(t.Jellyfin, "_call", FakeJellyfin(fail="API key rejected (401)")), \
                 mock.patch("builtins.input", return_value="http://box:8096"), \

@@ -281,6 +281,10 @@ _DE = {
         "{n} davon kennt Jellyfin noch nicht: Bibliothek scannen",
     "Jellyfin settings removed.":
         "Jellyfin-Einstellungen entfernt.",
+    "Would remove the Jellyfin settings.":
+        "Würde die Jellyfin-Einstellungen entfernen.",
+    "connected to {name}, nothing stored":
+        "verbunden mit {name}, nichts gespeichert",
     "usage: tmdbtag jellyfin [off]":
         "Aufruf: tmdbtag jellyfin [off]",
     "Run it in a terminal, or set JELLYFIN_URL and JELLYFIN_API_KEY.":
@@ -1341,10 +1345,16 @@ def jellyfin_replace(videos: list[Path]) -> str | None:
     return "replace"
 
 
-def setup_jellyfin(args: list[str]) -> int:
-    """`tmdbtag jellyfin` asks for server and key, `tmdbtag jellyfin off` forgets them."""
+def setup_jellyfin(args: list[str], dry: bool = False) -> int:
+    """`tmdbtag jellyfin` asks for server and key, `tmdbtag jellyfin off` forgets them.
+
+    A dry run still tests the connection, but leaves the settings as they are.
+    """
     cfg = load_config()
     if args == ["off"]:
+        if dry:
+            info(_("Would remove the Jellyfin settings.") + dim(_("  (dry run)")))
+            return 0
         for k in ("jellyfin_url", "jellyfin_key"):
             cfg.pop(k, None)
         save_config(cfg)
@@ -1367,6 +1377,10 @@ def setup_jellyfin(args: list[str]) -> int:
         name = Jellyfin(url, key).server()
     except JellyfinError as e:
         raise SystemExit(red(_("Jellyfin: {e} — nothing stored.").format(e=e)))
+    if dry:
+        info(green("✓ ") + _("connected to {name}, nothing stored").format(name=name)
+             + dim(_("  (dry run)")))
+        return 0
     cfg.update(jellyfin_url=url.rstrip("/"), jellyfin_key=key)
     save_config(cfg)
     info(green("✓ ") + _("connected to {name}, stored in {path}")
@@ -1857,7 +1871,7 @@ USAGE = """usage:
   tmdbtag [-n] check PATH...    check existing tags, set contradicting NFOs aside
   tmdbtag [-n] undo             undo the last run
   tmdbtag [-n] --id N FILE...   tag these files with TMDB id N, no search
-  tmdbtag jellyfin [off]        set up (or forget) the Jellyfin server that
+  tmdbtag [-n] jellyfin [off]   set up (or forget) the Jellyfin server that
                                 is told to rescan after each run
 
   -n      dry run: show what would happen, change nothing
@@ -1917,7 +1931,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(_("--json only goes with tagging"))
 
     if mode == "jellyfin":
-        return setup_jellyfin(paths)
+        return setup_jellyfin(paths, dry)
     if mode == "undo":
         if paths:
             raise SystemExit(_("undo takes no path."))
