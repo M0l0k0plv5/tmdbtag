@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Long names keep their tag.** Names over 200 bytes were cut together with the
+  tag, so the film ended as `… [tmd.mkv` or without a tag, and still counted as
+  tagged. Now only the name before the tag is cut, never through a character. A
+  file with such a half tag gets a whole one on the next run.
 - **Sidecars of other films are left alone.** Tagging `Alien.mkv` also renamed
   `Aliens.srt` and `Alien 3.de.srt`, because their names begin the same way. The
   name now has to end or go on with a separator, and a file that also fits a

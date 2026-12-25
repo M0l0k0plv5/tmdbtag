@@ -991,6 +991,48 @@ class TestSafety(E2EBase):
         stem = "A" * 300
         out = t.new_stem(stem, t.build_tag(387))
         self.assertLessEqual(len(out.encode("utf-8")), 200)
+        self.assertTrue(out.endswith("A [tmdbid-387]"), out)
+
+    def test_shortening_keeps_characters_whole(self):
+        for char in ("ü", "漢", "🎬", "q\u0323", "👩\u200d🚀"):
+            for limit in range(20, 40):
+                with self.subTest(char=char, limit=limit):
+                    out = t.shorten(char * 30, limit)
+                    self.assertLessEqual(len(out.encode("utf-8")), limit)
+                    self.assertTrue(out)
+                    self.assertEqual(out, char * (len(out) // len(char)))
+
+    LONG = "Der.Leuchtturm.1981.German.1080p.BluRay.x264-"
+
+    def test_long_names_keep_their_tag(self):
+        for size in (186, 195, 240):
+            name = self.LONG.ljust(size, "G")
+            with self.subTest(size=size):
+                self.make(f"{size}/{name}.mkv")
+                self.make(f"{size}/{name}.ger.srt", 10)
+                before = self.names()
+                self.run_cli(str(self.tmp / str(size)))
+                (srt, video) = sorted(p.name for p in (self.tmp / str(size)).iterdir())
+                self.assertTrue(video.endswith("G [tmdbid-387].mkv"), video)
+                self.assertEqual(srt, video[:-4] + ".ger.srt")
+                # tagged now: neither another run nor the same id changes it
+                after = self.names()
+                _, out = self.run_cli(str(self.tmp / str(size)))
+                self.assertIn("Nothing to do", out)
+                self.run_cli("--id", "387", str(self.tmp / str(size) / video))
+                self.assertEqual(after, self.names())
+                self.run_cli("undo")
+                self.assertEqual(before, self.names())
+
+    def test_a_tag_cut_off_by_an_older_version_is_replaced(self):
+        name = self.LONG.ljust(180, "G")
+        for i, cut in enumerate(("[", "[tmd", "[tmdbid-", "[tmdbid-38")):
+            with self.subTest(cut=cut):
+                self.make(f"{i}/{name} {cut}.mkv")
+                self.make(f"{i}/{name} {cut}.ger.srt", 10)
+                self.run_cli(str(self.tmp / str(i)))
+                self.assertEqual(sorted(p.name for p in (self.tmp / str(i)).iterdir()),
+                                 [f"{name} [tmdbid-387].ger.srt", f"{name} [tmdbid-387].mkv"])
 
     def test_sanitize_never_yields_an_empty_name(self):
         for bad in ["..", ".", "   ", "///", "\x00"]:

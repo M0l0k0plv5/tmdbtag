@@ -929,19 +929,44 @@ def sanitize(name: str) -> str:
     name = nfc(name)
     name = name.replace("/", "-").replace(":", " -")
     name = re.sub(r'[<>:"|?*\x00-\x1f]', "", name)
-    name = re.sub(r"\s+", " ", name).strip(" .")
-    # Most file systems stop at 255 bytes; leave room for the extension.
-    while len(name.encode("utf-8")) > 200:
-        name = name[:-1].rstrip(" .")
-    return name or "untitled"
+    return re.sub(r"\s+", " ", name).strip(" .") or "untitled"
+
+
+# Most file systems stop at 255 bytes; leave room for a part number, a
+# sidecar's language and the extension.
+MAX_STEM = 200
+
+
+def shorten(name: str, limit: int) -> str:
+    """Cut a name to `limit` bytes without tearing a character apart.
+
+    A letter keeps its combining marks and an emoji its joined parts: if they
+    don't fit, the whole character goes.
+    """
+    if len(name.encode("utf-8")) <= limit:
+        return name
+    end = len(name)
+    while len(name[:end].encode("utf-8")) > limit:
+        end -= 1
+    while end and (unicodedata.combining(name[end]) or name[end] in "\u200d\ufe0f"
+                   or name[end - 1] == "\u200d"):
+        end -= 1
+    return name[:end].rstrip(" .")
 
 
 def build_tag(movie_id: int) -> str:
     return f"[tmdbid-{movie_id}]"
 
 
+# The start of a tag at the end of a name: up to 2.2.0 long names were cut
+# together with their tag ("… [tmd.mkv").
+CUT_TAG_RE = re.compile(r"\s*\[(?:t|tm|tmd|tmdb|tmdbi|tmdbid|tmdbid-\d*)?$", re.I)
+
+
 def new_stem(stem: str, tag: str) -> str:
-    return sanitize(f"{stem} {tag}")
+    """The name with its tag. If it gets too long, only the name is cut."""
+    name = sanitize(f"{CUT_TAG_RE.sub('', stem)} {tag}")[:-len(tag)].rstrip()
+    return f"{shorten(name, MAX_STEM - len(tag) - 1)} {tag}".strip()
 
 
 def unique_path(p: Path) -> Path:
