@@ -24,6 +24,8 @@
   together, the report says `error` and the exit code is 1.
 - `-n jellyfin off` removed the settings despite the dry run; `-n jellyfin` now
   only tests the connection.
+- The picker takes `new` for a new search (only `n` and `neu` worked), and Ctrl-D
+  at the id or search question no longer ends in a traceback.
 - `Part 2`/`Teil 2` before the year is part of the title: `Some.Film.Part.2.2004`
   is no longer renamed to `… - part2`. After the year it numbers the files, as before.
 - `undo` counts only what it took back. Two missing German texts added.

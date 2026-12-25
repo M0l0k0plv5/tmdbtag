@@ -791,21 +791,26 @@ def fmt_result(r: dict) -> str:
     return f"{bold(t)}{dim(extra)} ({y})  {dim('#' + str(r['id']))}\n      {dim(ov)}"
 
 
+def prompt(text: str) -> str:
+    """input() where Ctrl-D and Ctrl-C end the run without a traceback."""
+    try:
+        return input(dim(text)).strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        raise SystemExit(1)
+
+
 def ask_user(ranked: list[dict], tmdb: Tmdb) -> dict | None:
     """The interactive pick — split out so that choose() makes the decision
     and doesn't also have to run the dialogue."""
     while True:
-        try:
-            ans = input(dim(_("   number / [s]kip / [i]d / [n]ew search / [q]uit: "))).strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            raise SystemExit(1)
+        ans = prompt(_("   number / [s]kip / [i]d / [n]ew search / [q]uit: ")).lower()
         if ans in ("q", "quit"):
             raise SystemExit(0)
         if ans in ("", "s", "skip"):
             return None
         if ans in ("i", "id"):
-            raw = input(dim(_("   TMDB id: "))).strip()
+            raw = prompt(_("   TMDB id: "))
             m = re.search(r"\d+", raw)
             if not m:
                 continue
@@ -815,8 +820,8 @@ def ask_user(ranked: list[dict], tmdb: Tmdb) -> dict | None:
                 continue
             info("   " + green("→ ") + fmt_result(d).split("\n")[0])
             return d
-        if ans in ("n", "neu", "search"):
-            q = input(dim(_("   search term: "))).strip()
+        if ans in ("n", "new", "neu", "search"):
+            q = prompt(_("   search term: "))
             if q:
                 ranked = sorted(find_candidates(tmdb, q, None),
                                 key=lambda r: score(r, q, None), reverse=True)

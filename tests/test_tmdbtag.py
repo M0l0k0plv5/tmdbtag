@@ -1832,3 +1832,21 @@ class TestBrokenAnswers(E2EBase):
             rc, out = self.run_cli(str(self.tmp))
         self.assertIn("1 tagged, 0 skipped, 1 errors", out)
         self.assertIn("f/The.Glass.Harbor.1999.1080p.BluRay.x264-GRP [tmdbid-603].mkv", self.names())
+
+
+class TestPicker(unittest.TestCase):
+    def pick(self, *answers):
+        with mock.patch("builtins.input", side_effect=answers), \
+                mock.patch.object(t.Tmdb, "_get", fake_get), redirect_stdout(io.StringIO()):
+            return t.ask_user([], t.Tmdb("k"))
+
+    def test_new_search_by_letter_or_word(self):
+        for word in ("n", "new", "neu", "NEW"):
+            with self.subTest(word=word):
+                self.assertEqual(self.pick(word, "Glass Harbor", "1")["id"], 603)
+
+    def test_ctrl_d_ends_every_question_cleanly(self):
+        for answers in ([EOFError], ["i", EOFError], ["n", EOFError], ["n", KeyboardInterrupt]):
+            with self.subTest(answers=answers), self.assertRaises(SystemExit) as cm:
+                self.pick(*answers)
+            self.assertEqual(cm.exception.code, 1)
