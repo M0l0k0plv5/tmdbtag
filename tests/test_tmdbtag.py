@@ -10,6 +10,7 @@ import io
 import json
 import shutil
 import struct
+import subprocess
 import sys
 import os
 import tempfile
@@ -496,8 +497,12 @@ class TestEndToEnd(E2EBase):
         self.assertEqual(tagged, self.names())
 
     def test_unknown_option_is_refused(self):
-        with self.assertRaises(SystemExit):
-            self.run_cli(str(self.tmp))
+        self.make("f/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP.mkv")
+        before = self.names()
+        with self.assertRaises(SystemExit) as cm:
+            self.run_cli("--bogus", str(self.tmp))
+        self.assertIn("unknown option: --bogus", str(cm.exception))
+        self.assertEqual(before, self.names())
 
     def test_no_path_prints_usage(self):
         rc, out = self.run_cli()
@@ -533,8 +538,8 @@ class TestUnicodeFilenames(E2EBase):
 
     def test_end_to_end_with_nfd_sidecar(self):
         import unicodedata as ud
-        base = "Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP"
-        self.make(f"x/{ud.normalize('NFC', base)}.mkv")
+        base = ud.normalize("NFC", "Der.Leuchtturm.1981.Blödsinn.German.1080p.BluRay.x264-GRP")
+        self.make(f"x/{base}.mkv")
         (self.tmp / "x" / (ud.normalize("NFD", base) + ".ger.srt")).write_text("x")
         self.run_cli(str(self.tmp))
         got = self.names()
@@ -860,35 +865,24 @@ class TestParallelPrefetch(E2EBase):
         self.assertEqual(live["peak"], 1)
 
     def test_prefetch_warms_cache_so_main_loop_refetches_nothing(self):
-        calls = []
-        real = t.Tmdb._get
+        """With the real _get and its cache: every search goes out once, and
+        none from the main thread."""
+        import threading
+        searches = []
 
-        def counting(self, path, **p):
-            # _get is the method that holds the cache — when patching it, the
-            # cache has to be rebuilt, otherwise the test measures it away.
-            key = (path, tuple(sorted(p.items())))
-            if key in self._cache:
-                return self._cache[key]
-            if p.get("query"):
-                # the full combination including the endpoint: the same phrase
-                # with another year, another language or against /search/tv is
-                # a different request, not a duplicate
-                calls.append((path, p["query"], p.get("year"), p.get("language")))
-            self._cache[key] = real(self, path, **p)
-            return self._cache[key]
+        def answer(req, timeout):
+            if "/search/movie" in req.full_url:
+                searches.append((req.full_url, threading.current_thread()))
+            return io.BytesIO(b'{"results": []}')
 
-        self.make("f/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP.mkv")
-        self.make("f/The.Glass.Harbor.1999.German.1080p.BluRay.x264-GRP.mkv")
-        self.make("f/Quartzlight.1972.German.1080p.BluRay.x264-GRP.mkv")
-        self.make("f/Ironbridge.1979.German.1080p.BluRay.x264-GRP.mkv")
-        t.Tmdb._get = counting
-        try:
-            self.run_cli(str(self.tmp))
-        finally:
-            t.Tmdb._get = real
-        # every query exactly once — the main run hits the cache
-        self.assertEqual(len(calls), len(set(calls)),
-                         f"duplicate requests despite the cache: {calls}")
+        self._make_many(6)
+        with mock.patch.object(t.Tmdb, "_get", self._real_get), \
+                mock.patch("urllib.request.urlopen", answer):
+            self.run_small()
+        urls = [url for url, _ in searches]
+        self.assertTrue(urls)
+        self.assertEqual(len(urls), len(set(urls)), "asked twice despite the cache")
+        self.assertNotIn(threading.main_thread(), [thread for _, thread in searches])
 
     def test_prefetch_error_does_not_abort_run(self):
         real = t.Tmdb._get
@@ -1410,10 +1404,12 @@ class TestLanguageSwitch(E2EBase):
         self.assertIn("Fertig:", out)
 
     def test_env_var_selects_german(self):
-        with mock.patch.dict(os.environ, {"TMDBTAG_LANG": "de_DE"}):
-            lang = ("de" if os.environ.get("TMDBTAG_LANG", "").lower().startswith("de")
-                    else "en")
-        self.assertEqual(lang, "de")
+        for lang, text in (("de_DE", "unbekannte Option"), ("", "unknown option")):
+            with self.subTest(lang=lang):
+                run = subprocess.run(
+                    [sys.executable, str(ROOT / "tmdbtag.py"), "--bogus"], capture_output=True,
+                    env={**os.environ, "TMDBTAG_LANG": lang, "PYTHONIOENCODING": "utf-8"})
+                self.assertIn(text, run.stderr.decode("utf-8"))
 
     def test_translation_keys_are_reachable(self):
         """A typo in a key would otherwise stay invisible: the English text
