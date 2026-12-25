@@ -1504,7 +1504,7 @@ def save_config(cfg: dict) -> None:
 
 def ask_key() -> str:
     """Ask for the key on the first run — without echo, never via argv."""
-    if not sys.stdin.isatty():
+    if not interactive():
         raise SystemExit(red(_("No TMDB API key.\n"))
             + _("  Get one for free at https://www.themoviedb.org/settings/api\n"
                 "  then run tmdbtag once in a terminal (it asks for the key)\n"

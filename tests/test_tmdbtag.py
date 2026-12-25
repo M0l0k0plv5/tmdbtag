@@ -1483,6 +1483,16 @@ class TestJsonReport(JsonBase):
         self.assertIn("file_runtime", row)
         self.assertIn("f/Night.Harbor.German.1080p.BluRay.x264-GRP.mkv", self.names())
 
+    def test_a_missing_key_is_an_error_not_a_question(self):
+        self.make("f/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP.mkv")
+        with mock.patch.object(t, "load_key", self._saved["load_key"]), \
+                mock.patch("getpass.getpass", side_effect=AssertionError("asked in --json mode")), \
+                mock.patch.object(sys.stdin, "isatty", return_value=True), \
+                mock.patch.dict(os.environ, {}, clear=True), \
+                self.assertRaises(SystemExit) as cm:
+            self.run_split("--json", str(self.tmp))
+        self.assertIn("No TMDB API key", str(cm.exception))
+
     def test_dry_run_reports_but_changes_nothing(self):
         self.make("f/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP.mkv")
         before = self.names()
