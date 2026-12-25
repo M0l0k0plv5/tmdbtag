@@ -42,8 +42,8 @@ install -m755 tmdbtag/tmdbtag.py ~/.local/bin/tmdbtag
 Get a free API key at [themoviedb.org/settings/api](https://www.themoviedb.org/settings/api)
 (v3 key or v4 read access token — both work). The first run asks for it (no echo) and stores
 it in `~/.config/tmdbtag/config.json` (chmod 600). The key is never taken from the command
-line, so it stays out of your shell history. For unattended setups put `TMDB_API_KEY` in the
-environment instead.
+line, so it stays out of your shell history. For unattended setups put `TMDB_API_KEY` (or
+`TMDB_TOKEN`) in the environment instead.
 
 ## Usage
 
@@ -103,8 +103,13 @@ gets one entry with what was detected and what was decided:
                 {"id": 9002, "title": "Night Harbor", "year": 2011, "score": 0.86, "runtime": 88, …}]}
 ```
 
-`status` is `match` (with `via`: `title`, `runtime` or `id`, and `renamed_to` unless it is a
-dry run), `uncertain` (with `candidates`), `series`, `episode`, `none` or `error`.
+`status` is `match` (with `via`: `title`, `runtime` or `id`, and `renamed_to`, in a dry run
+the name it would get), `unchanged` (`--id` on a file that already carries it), `uncertain`
+(with `candidates`), `series`, `episode`, `none` or `error`.
+
+The entries are in `files`. Next to it are `tmdbtag` (the version), `dry_run`,
+`already_tagged` (how many files were skipped for it) and `jellyfin` (`scan`, `null` if
+nothing was sent, or `error: …`). The exit code is 1 if a film could not be renamed.
 
 `--id N` takes only files, never folders, and checks that the id exists. If the file's
 runtime is grossly off from the film's, it says so (and the JSON gets `runtime_mismatch`).
@@ -131,7 +136,7 @@ next one at least 8 minutes further off. If several candidates match the runtime
 (130 min) sits right next to `Am Ufer` (129 min) — the title has to break the tie as
 well, or the case stays open for you.
 
-`check` also reports runtimes that are grossly off (more than 30 min or 40%), which
+`check` also reports runtimes that are grossly off (by more than 30 min and more than 40%), which
 catches wrong ids that title and year alone never reveal. Extended cuts and remasters stay
 below that threshold on purpose.
 
@@ -177,7 +182,9 @@ TMDB key (chmod 600); `JELLYFIN_URL` and `JELLYFIN_API_KEY` in the environment w
 
 ## Language
 
-The interface is English. Set `TMDBTAG_LANG=de` for German output.
+The interface is English. Set `TMDBTAG_LANG=de` for German output. Titles and overviews from
+TMDB are always the German ones, since they find German releases best; the search tries
+English as well.
 
 ## Safety
 
@@ -187,6 +194,8 @@ The interface is English. Set `TMDBTAG_LANG=de` for German output.
   connected stay in the log for another try; deleted ones are dropped.
 - `sample` files and videos under 50 MB are ignored when scanning.
 - Files that already carry a tag are skipped when scanning a folder.
+- Very long names are shortened to 200 bytes, always before the tag; `undo` brings the
+  full name back.
 - Subtitles, NFOs and posters sharing the file's name are renamed along. An NFO naming a
   different film is set aside to `.nfo.bak` while tagging, since Jellyfin would read it
   before the name (logged, `undo` brings it back).
@@ -207,7 +216,7 @@ The interface is English. Set `TMDBTAG_LANG=de` for German output.
 python3 -m unittest discover -s tests -v
 ```
 
-144 tests, no network access (the TMDB and Jellyfin clients are stubbed), no dependencies.
+171 tests, no network access (the TMDB and Jellyfin clients are stubbed), no dependencies.
 
 ## Licence
 
