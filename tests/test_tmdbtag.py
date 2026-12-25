@@ -1797,6 +1797,68 @@ class TestTmdbClient(unittest.TestCase):
             raise answer
         return io.BytesIO(answer if isinstance(answer, bytes) else json.dumps(answer).encode())
 
+    def test_the_same_question_is_asked_once(self):
+        self.answers = [self.FILM]
+        tmdb = t.Tmdb("k")
+        self.assertEqual(tmdb.details(387), tmdb.details(387))
+        self.assertEqual(len(self.requests), 1)
+        tmdb.details(388)
+        self.assertEqual(len(self.requests), 2)
+
+    def test_key_goes_into_the_address_and_token_into_the_header(self):
+        self.answers = [self.FILM]
+        t.Tmdb(" abc ").details(387)
+        t.Tmdb("eyToken").details(387)
+        key, token = self.requests
+        self.assertIn("api_key=abc", key.full_url)
+        self.assertIsNone(key.get_header("Authorization"))
+        self.assertNotIn("eyToken", token.full_url)
+        self.assertEqual(token.get_header("Authorization"), "Bearer eyToken")
+
+    def test_empty_parameters_are_left_out(self):
+        self.answers = [{"results": [self.FILM]}]
+        self.assertEqual(t.Tmdb("k").search("Leuchtturm & Meer", None), [self.FILM])
+        self.assertIn("query=Leuchtturm+%26+Meer", self.requests[0].full_url)
+        self.assertNotIn("year", self.requests[0].full_url)
+
+    def test_a_rejected_key_ends_the_run_with_a_hint(self):
+        self.answers = [401]
+        with self.assertRaises(SystemExit) as cm:
+            t.Tmdb("k").details(387)
+        self.assertIn("API key rejected", str(cm.exception))
+        self.assertEqual(len(self.requests), 1)
+
+    def test_not_found_is_an_empty_answer(self):
+        self.answers = [404]
+        self.assertEqual(t.Tmdb("k").details(1), {})
+        self.assertEqual(len(self.requests), 1)
+
+    def test_rate_limit_and_server_errors_are_tried_again(self):
+        for hiccup in (429, 503, urllib.error.URLError("no route"), TimeoutError("slow")):
+            with self.subTest(hiccup=hiccup):
+                self.requests.clear()
+                self.answers = [hiccup, hiccup, self.FILM]
+                self.assertEqual(t.Tmdb("k").details(387), self.FILM)
+                self.assertEqual(len(self.requests), 3)
+
+    def test_three_failures_in_a_row_are_unavailable_and_not_remembered(self):
+        for failure in (429, 503, urllib.error.URLError("no route")):
+            with self.subTest(failure=failure):
+                self.requests.clear()
+                self.answers = [failure]
+                tmdb = t.Tmdb("k")
+                with self.assertRaises(t.TmdbUnavailable):
+                    tmdb.details(387)
+                self.assertEqual(len(self.requests), 3)
+                self.answers = [self.FILM]
+                self.assertEqual(tmdb.details(387), self.FILM)
+
+    def test_other_refusals_are_not_repeated(self):
+        self.answers = [403]
+        with self.assertRaises(t.TmdbUnavailable):
+            t.Tmdb("k").details(387)
+        self.assertEqual(len(self.requests), 1)
+
     def test_a_connection_cut_off_halfway_is_tried_again(self):
         self.answers = [http.client.IncompleteRead(b"{"), self.FILM]
         self.assertEqual(t.Tmdb("k").details(387), self.FILM)
