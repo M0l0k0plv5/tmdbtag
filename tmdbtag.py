@@ -24,6 +24,7 @@ Standard library only, no dependencies. TMDBTAG_LANG=de for German output.
 from __future__ import annotations
 
 import difflib
+import http.client
 import json
 import os
 import re
@@ -130,6 +131,8 @@ _DE = {
         "{path} löschen und erneut starten, um einen neuen einzugeben.",
     "repeatedly no answer (rate limit?)":
         "wiederholt keine Antwort (evtl. Rate-Limit)",
+    "not a TMDB answer (login page of the network?)":
+        "keine Antwort von TMDB (Anmeldeseite des Netzes?)",
     "\r   querying TMDB … {done}/{total}":
         "\r   frage TMDB ab … {done}/{total}",
     "   number / [s]kip / [i]d / [n]ew search / [q]uit: ":
@@ -394,7 +397,14 @@ class Tmdb:
             try:
                 req = urllib.request.Request(url, headers=headers)
                 with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                    data = json.load(r)
+                    body = r.read()
+                try:
+                    data = json.loads(body)
+                except ValueError:
+                    data = None
+                if not isinstance(data, dict):
+                    # a login page of the wifi or a proxy, say — asking again won't help
+                    raise TmdbUnavailable(_("not a TMDB answer (login page of the network?)"))
                 self._cache[url] = data
                 return data
             except urllib.error.HTTPError as e:
@@ -411,7 +421,7 @@ class Tmdb:
                     time.sleep(1 + attempt)
                     continue
                 raise TmdbUnavailable(f"HTTP {e.code}") from e
-            except (urllib.error.URLError, TimeoutError, OSError) as e:
+            except (OSError, http.client.HTTPException) as e:    # e.g. cut off halfway
                 if attempt == 2:
                     raise TmdbUnavailable(str(e)) from e
                 time.sleep(1 + attempt)
@@ -1256,7 +1266,7 @@ class Jellyfin:
             if e.code in (401, 403):
                 raise JellyfinError(_("API key rejected ({code})").format(code=e.code)) from e
             raise JellyfinError(f"HTTP {e.code}") from e
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+        except (OSError, http.client.HTTPException, ValueError) as e:
             raise JellyfinError(str(getattr(e, "reason", e))) from e
         try:
             return json.loads(body) if body else {}

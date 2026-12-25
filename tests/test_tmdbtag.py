@@ -3,6 +3,7 @@
     python3 -m unittest discover -s tests -v
 """
 
+import http.client
 import importlib.machinery
 import importlib.util
 import io
@@ -14,6 +15,7 @@ import os
 import tempfile
 import time
 import unittest
+import urllib.error
 from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -1736,3 +1738,61 @@ class TestJellyfin(JsonBase):
             t.Jellyfin("http://box:8096/", "tok").scan()
         self.assertEqual((seen["url"], seen["method"]), ("http://box:8096/Library/Refresh", "POST"))
         self.assertIn('Token="tok"', seen["auth"])
+
+
+class TestTmdbClient(unittest.TestCase):
+    """The real Tmdb._get, with only the network replaced."""
+
+    FILM = {"id": 387, "title": "Der Leuchtturm"}
+
+    def setUp(self):
+        self.requests, self.answers = [], []
+        for patch in (mock.patch("urllib.request.urlopen", self._open),
+                      mock.patch.object(t.time, "sleep")):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _open(self, req, timeout):
+        self.requests.append(req)
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, int):
+            raise urllib.error.HTTPError(req.full_url, answer, "", {}, None)
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(answer if isinstance(answer, bytes) else json.dumps(answer).encode())
+
+    def test_a_connection_cut_off_halfway_is_tried_again(self):
+        self.answers = [http.client.IncompleteRead(b"{"), self.FILM]
+        self.assertEqual(t.Tmdb("k").details(387), self.FILM)
+        self.assertEqual(len(self.requests), 2)
+
+    def test_a_connection_that_stays_cut_off_is_unavailable(self):
+        self.answers = [http.client.IncompleteRead(b"{")]
+        with self.assertRaises(t.TmdbUnavailable):
+            t.Tmdb("k").details(387)
+        self.assertEqual(len(self.requests), 3)
+
+    def test_anything_but_a_tmdb_answer_is_unavailable(self):
+        for body in (b"<html>Please log in</html>", b"\xff\xfe", b"[]", b""):
+            with self.subTest(body=body):
+                self.answers = [body]
+                with self.assertRaises(t.TmdbUnavailable):
+                    t.Tmdb("k").details(387)
+
+    def test_a_cut_off_jellyfin_answer_is_no_crash(self):
+        self.answers = [http.client.IncompleteRead(b"{")]
+        with self.assertRaises(t.JellyfinError):
+            t.Jellyfin("http://box:8096", "k").scan()
+
+
+class TestBrokenAnswers(E2EBase):
+    def test_a_login_page_skips_the_file_instead_of_ending_the_run(self):
+        self.make("f/Der.Leuchtturm.1981.German.1080p.BluRay.x264-AAA.mkv")
+        self.make("f/The.Glass.Harbor.1999.1080p.BluRay.x264-GRP.mkv")
+        film = DB["glass harbor"]
+        t.Tmdb._get = self._real_get
+        answers = [b"<html>Please log in</html>", json.dumps({"results": [film]}).encode()]
+        with mock.patch("urllib.request.urlopen", lambda req, timeout: io.BytesIO(answers.pop(0))):
+            rc, out = self.run_cli(str(self.tmp))
+        self.assertIn("1 tagged, 0 skipped, 1 errors", out)
+        self.assertIn("f/The.Glass.Harbor.1999.1080p.BluRay.x264-GRP [tmdbid-603].mkv", self.names())

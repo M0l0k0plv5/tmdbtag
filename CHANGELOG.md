@@ -17,6 +17,8 @@
   stay for another try, and `undo` says so (exit code 1). Films that were really
   deleted are dropped, so they don't block older runs. For this the log also
   notes the drive a file is on.
+- **A broken answer no longer ends the run.** A connection cut off halfway or
+  the login page of a wifi instead of TMDB crashed it; now that file is skipped.
 - `Part 2`/`Teil 2` before the year is part of the title: `Some.Film.Part.2.2004`
   is no longer renamed to `… - part2`. After the year it numbers the files, as before.
 - `undo` counts only what it took back. Two missing German texts added.
