@@ -19,6 +19,9 @@
   notes the drive a file is on.
 - **A broken answer no longer ends the run.** A connection cut off halfway or
   the login page of a wifi instead of TMDB crashed it; now that file is skipped.
+- **A failed rename is an error, not a tag.** In a read-only folder the film
+  counted as tagged and its subtitles were renamed without it. Now they stay
+  together, the report says `error` and the exit code is 1.
 - `Part 2`/`Teil 2` before the year is part of the title: `Some.Film.Part.2.2004`
   is no longer renamed to `… - part2`. After the year it numbers the files, as before.
 - `undo` counts only what it took back. Two missing German texts added.

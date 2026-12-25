@@ -1536,8 +1536,15 @@ def strip_tag(text: str) -> str:
     return re.sub(r"\s{2,}", " ", out).strip()
 
 
+class RenameFailed(Exception):
+    """The film itself could not be renamed (read-only folder, share gone)."""
+
+
 def apply_tag(f: Path, movie: dict, dry: bool, retag: bool = False) -> Path:
-    """Rename the file and its sidecars (subtitles, NFO, posters) to carry the tag."""
+    """Rename the file and its sidecars (subtitles, NFO, posters) to carry the tag.
+
+    The film goes first: if that fails, the sidecars keep their names too.
+    """
     tag = build_tag(movie["id"])
     video_after = f
     renames: list[tuple[Path, Path]] = []
@@ -1577,6 +1584,8 @@ def apply_tag(f: Path, movie: dict, dry: bool, retag: bool = False) -> Path:
                 video_after = dst
         except OSError as e:
             err(_("   rename failed: {e}").format(e=e))
+            if src == f:
+                raise RenameFailed(str(e)) from e
     return video_after
 
 
@@ -1991,7 +2000,8 @@ def _tag_one(f: Path, movie: dict, dry: bool, retag: bool, report: dict) -> bool
 
 
 def _tagging_summary(done: int, skipped: int, failed: int, dry: bool,
-                     in_jellyfin: str | None = None) -> int:
+                     in_jellyfin: str | None = None, unrenamed: int = 0) -> int:
+    """The closing lines; exit code 1 if a film could not be renamed."""
     parts = [_("{n} tagged").format(n=done), _("{n} skipped").format(n=skipped)]
     if failed:
         parts.append(_("{n} errors").format(n=failed))
@@ -2001,7 +2011,7 @@ def _tagging_summary(done: int, skipped: int, failed: int, dry: bool,
         info(dim(_("   Undo: tmdbtag undo")))
         if in_jellyfin != "scan":
             info(dim(_("Now in Jellyfin: Library → Scan (tick 'Replace metadata' if needed).")))
-    return 0
+    return 1 if unrenamed else 0
 
 
 def _emit_report(files: list[dict], dry: bool, already: int, in_jellyfin: str | None) -> None:
@@ -2019,7 +2029,7 @@ def run_tagging(tmdb: Tmdb, files: list[Path], explicit: set, dry: bool) -> int:
     to pick from. Without a terminal they stay untagged — a later run in a
     terminal then catches exactly those, because everything else is tagged.
     """
-    done = failed = net_errors = renamed = 0
+    done = failed = net_errors = renamed = unrenamed = 0
     reports: list[dict] = []
     files, skipped = _split_tagged(files, explicit)
     already = skipped
@@ -2061,13 +2071,18 @@ def run_tagging(tmdb: Tmdb, files: list[Path], explicit: set, dry: bool) -> int:
             info("")
             continue
 
-        renamed += _tag_one(f, movie, dry, retag, report)
-        done += 1
+        try:
+            renamed += _tag_one(f, movie, dry, retag, report)
+            done += 1
+        except RenameFailed as e:
+            report.update(status="error", error=str(e))
+            failed += 1
+            unrenamed += 1
         info("")
 
     in_jellyfin = None if dry else jellyfin_after_renames(renamed)
     _emit_report(reports, dry, already, in_jellyfin)
-    return _tagging_summary(done, skipped, failed, dry, in_jellyfin)
+    return _tagging_summary(done, skipped, failed, dry, in_jellyfin, unrenamed)
 
 
 def run_set(tmdb: Tmdb, mid: int, paths: list[str], dry: bool) -> int:
@@ -2094,7 +2109,7 @@ def run_set(tmdb: Tmdb, mid: int, paths: list[str], dry: bool) -> int:
     info("")
 
     reports: list[dict] = []
-    done = renamed = 0
+    done = renamed = unrenamed = 0
     rt = movie.get("runtime") or 0
     for f in files:
         report: dict = {"file": str(f), "status": "match", "via": "id"}
@@ -2113,13 +2128,18 @@ def run_set(tmdb: Tmdb, mid: int, paths: list[str], dry: bool) -> int:
             warn(_("runtime {mins} min vs TMDB {rt} min — is it the right film?")
                  .format(mins=mins, rt=rt))
             report["runtime_mismatch"] = {"file": mins, "tmdb": rt}
-        renamed += _tag_one(f, movie, dry, bool(TAG_RE.search(f.name)), report)
-        done += 1
+        try:
+            renamed += _tag_one(f, movie, dry, bool(TAG_RE.search(f.name)), report)
+            done += 1
+        except RenameFailed as e:
+            report.update(status="error", error=str(e))
+            unrenamed += 1
         info("")
 
     in_jellyfin = None if dry else jellyfin_after_renames(renamed)
     _emit_report(reports, dry, 0, in_jellyfin)
-    return _tagging_summary(done, len(files) - done, 0, dry, in_jellyfin)
+    return _tagging_summary(done, len(files) - done - unrenamed, unrenamed, dry, in_jellyfin,
+                            unrenamed)
 
 
 if __name__ == "__main__":

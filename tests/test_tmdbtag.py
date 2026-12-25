@@ -456,6 +456,28 @@ class TestEndToEnd(E2EBase):
         self.assertIn("0 rename(s) undone", out)
         self.assertEqual(t.LOG_FILE.read_text(), log)
 
+    def test_a_failed_rename_is_an_error_not_a_tag(self):
+        name = "f/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP"
+        video = self.make(f"{name}.mkv")
+        self.make(f"{name}.ger.srt", 10)
+        before = self.names()
+        real = Path.rename
+
+        def read_only(path, target):
+            if path.suffix == ".mkv":
+                raise PermissionError("read-only")
+            return real(path, target)
+
+        for argv in ([str(self.tmp)], ["--id", "387", str(video)]):
+            with self.subTest(argv=argv[0]), mock.patch.object(Path, "rename", read_only):
+                rc, out = self.run_cli(*argv)
+                self.assertEqual(rc, 1)
+                self.assertIn("0 tagged, 0 skipped, 1 errors", out)
+                rc, out = self.run_cli("--json", *argv)
+                (row,) = json.loads(out[out.index("{\n"):out.rindex("\n}") + 2])["files"]
+                self.assertEqual((row["status"], row["error"]), ("error", "read-only"))
+                self.assertEqual(before, self.names(), "sidecar renamed without its film")
+
     def test_undo_takes_back_only_the_last_run(self):
         self.make("a/Der.Leuchtturm.1981.German.1080p.BluRay.x264-GRP.mkv")
         self.run_cli(str(self.tmp / "a"))
